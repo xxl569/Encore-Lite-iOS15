@@ -10,11 +10,13 @@ public protocol CoordinateSpaceProtocol {
     var coordinateSpace: CoordinateSpace { get }
 }
 
+@frozen
 public struct LocalCoordinateSpace: EncoreCoord15::CoordinateSpaceProtocol, Equatable, Hashable, Sendable {
     public init() {}
     public var coordinateSpace: CoordinateSpace { .local }
 }
 
+@frozen
 public struct GlobalCoordinateSpace: EncoreCoord15::CoordinateSpaceProtocol, Equatable, Hashable, Sendable {
     public init() {}
     public var coordinateSpace: CoordinateSpace { .global }

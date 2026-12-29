@@ -572,6 +572,7 @@ extension Gradient {
     }
 }
 
+@frozen
 public struct ProposedViewSize: Equatable, Sendable {
     public var width: CGFloat?
     public var height: CGFloat?
@@ -591,6 +592,7 @@ public struct ProposedViewSize: Equatable, Sendable {
     public static let infinity = EncoreSwiftUI15::ProposedViewSize(width: .infinity, height: .infinity)
 }
 
+@frozen
 public struct RectangleCornerRadii: Equatable, Sendable {
     public var topLeading: CGFloat
     public var bottomLeading: CGFloat

@@ -81,6 +81,7 @@ extension EncoreLayout15::Layout where Cache == Void {
     public func makeCache(subviews: EncoreLayout15::LayoutSubviews) {}
 }
 
+@frozen
 public struct HStackLayout: EncoreLayout15::Layout {
     public var alignment: VerticalAlignment
     public var spacing: CGFloat?
@@ -103,6 +104,7 @@ public struct HStackLayout: EncoreLayout15::Layout {
     public func placeSubviews(in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) {}
 }
 
+@frozen
 public struct VStackLayout: EncoreLayout15::Layout {
     public var alignment: HorizontalAlignment
     public var spacing: CGFloat?
@@ -125,6 +127,7 @@ public struct VStackLayout: EncoreLayout15::Layout {
     public func placeSubviews(in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) {}
 }
 
+@frozen
 public struct GridLayout: EncoreLayout15::Layout {
     public var alignment: Alignment
     public var horizontalSpacing: CGFloat?
@@ -143,20 +146,29 @@ public struct GridLayout: EncoreLayout15::Layout {
     public func placeSubviews(in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) {}
 }
 
+@usableFromInline
+internal final class _EncoreAnyLayoutBox {
+    @usableFromInline let renderFn: (_VariadicView.Children) -> AnyView
+    @usableFromInline init(_ renderFn: @escaping (_VariadicView.Children) -> AnyView) {
+        self.renderFn = renderFn
+    }
+}
+
+@frozen
 public struct AnyLayout: EncoreLayout15::Layout {
-    @usableFromInline let _renderFn: (_VariadicView.Children) -> AnyView
+    @usableFromInline let storage: _EncoreAnyLayoutBox
 
     public init<L: EncoreLayout15::Layout>(_ layout: L) {
         if let h = layout as? EncoreLayout15::HStackLayout {
-            self._renderFn = { children in AnyView(HStack(alignment: h.alignment, spacing: h.spacing) { ForEach(children) { $0 } }) }
+            self.storage = _EncoreAnyLayoutBox { children in AnyView(HStack(alignment: h.alignment, spacing: h.spacing) { ForEach(children) { $0 } }) }
         } else if let v = layout as? EncoreLayout15::VStackLayout {
-            self._renderFn = { children in AnyView(VStack(alignment: v.alignment, spacing: v.spacing) { ForEach(children) { $0 } }) }
+            self.storage = _EncoreAnyLayoutBox { children in AnyView(VStack(alignment: v.alignment, spacing: v.spacing) { ForEach(children) { $0 } }) }
         } else if let any = layout as? EncoreLayout15::AnyLayout {
-            self._renderFn = any._renderFn
+            self.storage = any.storage
         } else if L.layoutProperties.stackOrientation == .horizontal {
-            self._renderFn = { children in AnyView(HStack { ForEach(children) { $0 } }) }
+            self.storage = _EncoreAnyLayoutBox { children in AnyView(HStack { ForEach(children) { $0 } }) }
         } else {
-            self._renderFn = { children in AnyView(VStack { ForEach(children) { $0 } }) }
+            self.storage = _EncoreAnyLayoutBox { children in AnyView(VStack { ForEach(children) { $0 } }) }
         }
     }
 
@@ -167,6 +179,7 @@ public struct AnyLayout: EncoreLayout15::Layout {
     public func placeSubviews(in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) {}
 }
 
+@frozen
 public struct _LayoutRoot<L: EncoreLayout15::Layout>: _VariadicView_UnaryViewRoot {
     public var layout: L
 
@@ -181,7 +194,7 @@ public struct _LayoutRoot<L: EncoreLayout15::Layout>: _VariadicView_UnaryViewRoo
         } else if let v = layout as? EncoreLayout15::VStackLayout {
             VStack(alignment: v.alignment, spacing: v.spacing) { ForEach(children) { $0 } }
         } else if let any = layout as? EncoreLayout15::AnyLayout {
-            any._renderFn(children)
+            any.storage.renderFn(children)
         } else if L.layoutProperties.stackOrientation == .horizontal {
             HStack { ForEach(children) { $0 } }
         } else {
