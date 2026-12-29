@@ -14,7 +14,8 @@ from reference import names  # noqa: E402
 
 
 # With Xcode installed and chosen too, xcrun would mix its compilers with the SDK of the command line tools.
-if Path('/Library/Developer/CommandLineTools/usr/bin/swiftc').exists(): os.environ['DEVELOPER_DIR'] = '/Library/Developer/CommandLineTools'
+if 'DEVELOPER_DIR' not in os.environ and Path('/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib/swift/Swift.swiftmodule/arm64e-apple-ios-macabi.swiftinterface').exists():
+    os.environ['DEVELOPER_DIR'] = '/Library/Developer/CommandLineTools'
 
 
 def tell(*command): return subprocess.check_output(['xcrun', *command], text=True).strip()
