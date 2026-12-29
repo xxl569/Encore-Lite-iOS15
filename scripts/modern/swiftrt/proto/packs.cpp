@@ -564,14 +564,26 @@ static const char *encoreRelTarget(const void *field) {
   return v ? (const char *)field + v : nullptr;
 }
 
+static const char *encoreSafeName(const void *desc) {
+  if (!desc) return nullptr;
+  uint32_t flags = 0;
+  memcpy(&flags, desc, sizeof(flags));
+  uint32_t kind = flags & 0x1fu;
+  // 只有 Module(0)、Class(16)、Struct(17)、Enum(18) 在偏移 +8 处存放合法的 C 字符串 Name
+  if (kind == 0 || (kind >= 16 && kind <= 18)) {
+    return encoreRelTarget((const char *)desc + 8);
+  }
+  return nullptr;
+}
+
 static void encoreDescName(const void *desc, char *buf, size_t len) {
   if (!desc || !len) { if (len) buf[0] = 0; return; }
-  const char *name = encoreRelTarget((const char *)desc + 8);
+  const char *name = encoreSafeName(desc);
   const void *parent = encoreRelTarget((const char *)desc + 4);
-  const char *pname = parent ? encoreRelTarget((const char *)parent + 8) : nullptr;
+  const char *pname = encoreSafeName(parent);
   if (pname && name) snprintf(buf, len, "%s.%s", pname, name);
   else if (name) snprintf(buf, len, "%s", name);
-  else snprintf(buf, len, "?");
+  else snprintf(buf, len, "desc(k=%u)", (unsigned)(*(const uint32_t *)desc & 0x1fu));
 }
 
 static void encoreArgNameDepth(const void *arg, bool isType, int depth, char *buf, size_t len) {
@@ -642,7 +654,7 @@ SWIFT_CC(swift) MetadataResponse hookedGetGenericMetadata(MetadataRequest reques
     nkey = hdr.NumKeyArguments;
     nparams = hdr.NumParams;
   }
-  const char *rawName = encoreRelTarget((const char *)description + 8);
+  const char *rawName = encoreSafeName(description);
   bool isTree = rawName && strcmp(rawName, "Tree") == 0;
   bool hasNull = false;
   if (arguments && nkey > 0) {
