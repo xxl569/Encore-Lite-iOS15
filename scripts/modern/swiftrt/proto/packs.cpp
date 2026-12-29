@@ -23,12 +23,14 @@
 #include "swift/ABI/Metadata.h"
 #include "swift/Runtime/Metadata.h"
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <pthread.h>
 #include <sched.h>
 #include <unistd.h>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -544,11 +546,87 @@ MetadataResponse instantiate(MetadataRequest request, const void *const *argumen
   return MetadataResponse{metadata, MetadataState::Complete};
 }
 
+static const char *encoreRelTarget(const void *field) {
+  int32_t v = 0;
+  memcpy(&v, field, sizeof(v));
+  return v ? (const char *)field + v : nullptr;
+}
+
+static void encoreDescName(const void *desc, char *buf, size_t len) {
+  if (!desc || !len) { if (len) buf[0] = 0; return; }
+  const char *name = encoreRelTarget((const char *)desc + 8);
+  const void *parent = encoreRelTarget((const char *)desc + 4);
+  const char *pname = parent ? encoreRelTarget((const char *)parent + 8) : nullptr;
+  if (pname && name) snprintf(buf, len, "%s.%s", pname, name);
+  else if (name) snprintf(buf, len, "%s", name);
+  else snprintf(buf, len, "?");
+}
+
+static void encoreArgName(const void *arg, bool isType, char *buf, size_t len) {
+  if (!arg) { snprintf(buf, len, "NULL"); return; }
+  if (!isType || (uintptr_t)arg < 0x10000) { snprintf(buf, len, "0x%lx", (unsigned long)(uintptr_t)arg); return; }
+  auto *m = reinterpret_cast<const Metadata *>(arg);
+  auto kind = m->getKind();
+  if (kind == MetadataKind::Struct || kind == MetadataKind::Enum ||
+      kind == MetadataKind::Optional || kind == MetadataKind::Class) {
+    if (const auto *d = m->getTypeContextDescriptor()) {
+      encoreDescName(d, buf, len);
+      return;
+    }
+  }
+  snprintf(buf, len, "meta(k=0x%x)@%p", (unsigned)kind, arg);
+}
+
+static void encoreLogNullGeneric(const char *tag, const TypeContextDescriptor *desc,
+                                 const void *const *arguments, unsigned nkey, unsigned nparams,
+                                 const void *caller) {
+  static int logged = 0;
+  if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) >= 64) return;
+  int fd = open("/private/var/tmp/encore_nullgen.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+  if (fd < 0) return;
+  char tname[160] = "?", a0[96] = "-", a1[96] = "-", a2[96] = "-";
+  encoreDescName(desc, tname, sizeof(tname));
+  if (arguments && nkey > 0) encoreArgName(arguments[0], 0 < nparams, a0, sizeof(a0));
+  if (arguments && nkey > 1) encoreArgName(arguments[1], 1 < nparams, a1, sizeof(a1));
+  if (arguments && nkey > 2) encoreArgName(arguments[2], 2 < nparams, a2, sizeof(a2));
+  Dl_info info = {};
+  const char *img = "?";
+  unsigned long off = 0;
+  if (caller && dladdr(caller, &info) && info.dli_fname) {
+    const char *slash = strrchr(info.dli_fname, '/');
+    img = slash ? slash + 1 : info.dli_fname;
+    off = (unsigned long)((uintptr_t)caller - (uintptr_t)info.dli_fbase);
+  }
+  dprintf(fd, "%s type=%s nkey=%u nparams=%u a0=%s a1=%s a2=%s caller=%s+0x%lx\n",
+          tag, tname, nkey, nparams, a0, a1, a2, img, off);
+  close(fd);
+}
+
 SWIFT_CC(swift) MetadataResponse hookedGetGenericMetadata(MetadataRequest request, const void *const *arguments,
                                                           const TypeContextDescriptor *description) {
   if (!description) return MetadataResponse{nullptr, MetadataState::Complete};
-  if (needsOwnInstantiation(description)) return instantiate(request, arguments, description);
-  return originalGetGenericMetadata(request, arguments, description);
+  unsigned nkey = 0, nparams = 0;
+  if (const auto *gc = description->getGenericContext()) {
+    const auto &hdr = gc->getGenericContextHeader();
+    nkey = hdr.NumKeyArguments;
+    nparams = hdr.NumParams;
+  }
+  if (arguments && nkey > 0) {
+    unsigned check = nkey < 16 ? nkey : 16;
+    for (unsigned i = 0; i < check; i++) {
+      if (arguments[i] == nullptr) {
+        encoreLogNullGeneric("NULLARG", description, arguments, nkey, nparams, __builtin_return_address(0));
+        break;
+      }
+    }
+  }
+  MetadataResponse res = needsOwnInstantiation(description)
+                             ? instantiate(request, arguments, description)
+                             : originalGetGenericMetadata(request, arguments, description);
+  if (!res.Value) {
+    encoreLogNullGeneric("NULLRET", description, arguments, nkey, nparams, __builtin_return_address(0));
+  }
+  return res;
 }
 
 // A witness table of a conformance that depends on packs keeps the lists of witness tables it is made with. Callers have

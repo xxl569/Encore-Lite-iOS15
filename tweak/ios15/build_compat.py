@@ -166,6 +166,15 @@ private func makePeriod(_ unit: Product.SubscriptionPeriod.Unit, _ value: Int) -
     'baseline/transitions/tr.swift': [
         (r'self = \.push\(from: t\.edge\)', 'self = .move(edge: t.edge)'),
     ],
+    'subviews/SubviewCollections.swift': [
+        (r'(?m)^\s*fileprivate let form: FormStyleConfiguration\.Content\?\r?\n', ''),
+        (r'(?m)^\s*form = nil\r?\n', ''),
+        (r'(?s)\s*init\(form: FormStyleConfiguration\.Content\)\s*\{[^}]*\}\r?\n', '\n'),
+        (r'(?s)if let form = \(base as\? SubviewsCollection\)\?\.form, isSectionResult\(Result\.self\)\s*\{\s*form\s*\}\s*else\s*\{\s*(_VariadicView\.Tree\([^\r\n]+)\s*\}', r'\1'),
+    ],
+    'subviews/Sections.swift': [
+        (r'(?s)let all: \[SectionConfiguration\]\s*if let form = view as\? FormStyleConfiguration\.Content\s*\{.*?\}\s*else\s*\{\s*(all = sections\(parts\(view, ContainerValues\(\)\)\))\s*\}', r'let all: [SectionConfiguration] = sections(parts(view, ContainerValues()))'),
+    ],
 }
 
 
