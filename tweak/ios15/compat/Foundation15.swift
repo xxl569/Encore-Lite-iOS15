@@ -32,6 +32,20 @@ extension URL {
         }
         return path
     }
+
+    public init?(string: __shared String, encodingInvalidCharacters: Bool) {
+        if let direct = URL(string: string) {
+            self = direct
+            return
+        }
+        if encodingInvalidCharacters,
+           let encoded = string.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed),
+           let fallback = URL(string: encoded) {
+            self = fallback
+            return
+        }
+        return nil
+    }
 }
 
 extension URLComponents {

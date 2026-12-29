@@ -126,6 +126,13 @@ MODULES = [
     ('EncoreOS15', ['../tweak/ios15/compat/OSLock15.swift'], 'os', []),
     ('EncoreFoundation15', ['../tweak/ios15/compat/Foundation15.swift'], 'Foundation', []),
     ('EncoreStringProcessing15', ['../tweak/ios15/compat/StringProcessing15.swift'], '_StringProcessing', []),
+    ('EncoreStreamCompat', ['baseline/streamcompat/stream.swift'], None, []),
+    ('Dispatch@attrs', ['baseline/dshim/attrs.swift'], 'Dispatch', ['-I', str(SHIMS / 'baseline/dshim')]),
+    ('EncoreDispatchInit', ['baseline/edinit/initwrapper.swift'], None, []),
+    ('EncoreDispatchShim', ['baseline/dispatchshim/ds.swift'], None, []),
+    ('EncoreUnitCurve', ['baseline/unitcurve/uc.swift'], None, []),
+    ('EncoreLazyState', ['lazystate/LazyState.swift'], None, []),
+    ('EncoreTransitions', ['baseline/transitions/tr.swift'], None, []),
 ]
 
 DEDUPED = {}
@@ -152,6 +159,9 @@ private func makePeriod(_ unit: Product.SubscriptionPeriod.Unit, _ value: Int) -
     ],
     'missing/swiftui/Conformances.swift': [
         (r'(?m)^extension Never: @retroactive ShapeStyle \{\}\n', ''),
+    ],
+    'baseline/transitions/tr.swift': [
+        (r'self = \.push\(from: t\.edge\)', 'self = .move(edge: t.edge)'),
     ],
 }
 
@@ -222,6 +232,7 @@ CSOURCES = [
     'mobile/MissingFunctions.c', 'mobile/MissingFunctionThunks.s', 'mobile/MissingData.c', 'mobile/MissingClasses.m',
     'missing/frameworks/Smaller.c', 'missing/runtime/Descriptors.s', 'missing/runtime/SmallEntries.s', 'runtime/compat.c',
     '../tweak/ios15/compat/ObjcRetainRelease15.s',
+    '../tweak/ios15/compat/ArrayCopy15.s',
     'missing/uikit/UIKitClasses.m', 'missing/uikit/ServiceClasses.m', 'missing/uikit/AVClasses.m',
     'mobile/HealthTypes.m', 'missing/frameworks/VisionBridge.m', 'missing/runtime/ExecutorWitness.c',
     'mobile/OSVersion.m', 'mobile/UIKitSelectors.m', 'mobile/AppSelectorGaps.m',
@@ -379,13 +390,64 @@ def swift_runtime_extras(run, objects):
 
 def compile_observation_and_swiftdata(run, objects):
     """编译 iOS 15 完整缺失的 Observation 与 SwiftData 模块。"""
-    # Observation
+    # Observation（同时输出 Observation.swiftmodule 供 Bindable / SwiftUIExt 编译）
     obs_out = OUT / 'Observation.o'
+    obs_mod = OUT / 'Observation.swiftmodule'
     obs_files = sorted((SHIMS / 'observation').glob('*.swift'))
-    name, code, err = run('Observation', [*SWIFT, '-module-name', 'Observation', '-emit-object', *obs_files, '-o', obs_out])
+    name, code, err = run('Observation', [
+        *SWIFT, '-module-name', 'Observation', '-emit-module', '-emit-module-path', obs_mod,
+        '-emit-object', *obs_files, '-o', obs_out,
+    ])
     if code:
         return name, code, err
     objects['Observation'] = obs_out
+
+    # Bindable (EncoreBindingSupport + EncoreSwiftUIBridgeImpl + SwiftUI.Bindable)
+    bs_out = OUT / 'EncoreBindingSupport.o'
+    bs_mod = OUT / 'EncoreBindingSupport.swiftmodule'
+    name, code, err = run('EncoreBindingSupport', [
+        *SWIFT, '-module-name', 'EncoreBindingSupport', '-emit-module', '-emit-module-path', bs_mod,
+        '-emit-object', SHIMS / 'baseline/swiftui_shim/support/support.swift', '-o', bs_out,
+    ])
+    if code:
+        print('WARN EncoreBindingSupport:', err[:600])
+    else:
+        objects['EncoreBindingSupport'] = bs_out
+        bi_out = OUT / 'EncoreSwiftUIBridgeImpl.o'
+        _, c_bi, e_bi = run('EncoreSwiftUIBridgeImpl', [
+            *SWIFT, '-module-name', 'EncoreSwiftUIBridgeImpl',
+            '-emit-object', SHIMS / 'baseline/swiftui_shim/impl/bridge.swift', '-o', bi_out,
+        ])
+        if c_bi:
+            print('WARN EncoreSwiftUIBridgeImpl:', e_bi[:600])
+        else:
+            objects['EncoreSwiftUIBridgeImpl'] = bi_out
+        bd_out = OUT / 'EncoreBindable.o'
+        _, c_bd, e_bd = run('EncoreBindable', [
+            *SWIFT, '-I', OUT, '-module-name', 'EncoreBindable', '-Xfrontend', '-module-abi-name', '-Xfrontend', 'SwiftUI',
+            '-emit-object', SHIMS / 'baseline/swiftui_shim/swiftui.swift', '-o', bd_out,
+        ])
+        if c_bd:
+            print('WARN EncoreBindable:', e_bd[:600])
+        else:
+            objects['EncoreBindable'] = bd_out
+
+    # EncoreSwiftUIExt (onChange(of:initial:), View.environment(Observable), Environment(Observable.self))
+    ext_src = (SHIMS / 'extensions/ext.swift').read_text()
+    ext_src = re.sub(r'(?s)\s*@_silgen_name\("\$s7SwiftUI4ViewPAAE19focusEffectDisabledyQrSbF"\).*?return self\s*\}', '', ext_src)
+    ext_src = ext_src.replace('let own = values.ownSceneSession()?.scene', 'let own: UIScene? = nil')
+    ext_src = re.sub(r'(?s)private extension EnvironmentValues \{\s*@_silgen_name\("\$s7SwiftUI17EnvironmentValuesV12sceneSession.*?\}', '', ext_src)
+    ext_file = OUT / 'ext15.swift'
+    ext_file.write_text(ext_src)
+    ext_out = OUT / 'EncoreSwiftUIExt.o'
+    _, c_ext, e_ext = run('EncoreSwiftUIExt', [
+        *SWIFT, '-I', OUT, '-DENCORE_MOBILE', '-module-name', 'EncoreSwiftUIExt',
+        '-emit-object', ext_file, '-o', ext_out,
+    ])
+    if c_ext:
+        print('WARN EncoreSwiftUIExt:', e_ext[:600])
+    else:
+        objects['EncoreSwiftUIExt'] = ext_out
 
     # SwiftData + _SwiftData_SwiftUI（加 -enable-testing 供 Query.swift 的 @testable import SwiftData 使用）
     sd_dir = SHIMS / 'swiftdata'
@@ -1030,6 +1092,17 @@ def main():
                 objects[obj_key] = dedup_o
 
     aliases = dict(reversed(l.split()) for l in (SHIMS / 'mobile/aliases.txt').read_text().splitlines() if l.strip())
+    # 合并 baseline 兼容模块的 SwiftUI 符号别名（跳过模块描述符 MXM 避免重复冲突）
+    for alias_s in (
+        'baseline/unitcurve/alias.s',
+        'baseline/lazystate/alias.s',
+        'baseline/swiftui_ext/alias.s',
+        'baseline/transitions/alias.s',
+    ):
+        for target_sym, src_sym in re.findall(r'^\.set\s+(\S+),\s*(\S+)\s*$', (SHIMS / alias_s).read_text(), re.M):
+            if target_sym.endswith('MXM') or target_sym in have15:
+                continue
+            aliases.setdefault(src_sym, target_sym)
     ours, theirs = '_$s10AppIntents27EncoreResolverSpecificationV', '_$s10AppIntents28ResolverSpecificationBuilderO0D0V'
     aliases.update({
         ours + 'Ma': theirs + 'Ma',
@@ -1154,7 +1227,13 @@ def main():
         if (
             s in wanted or s in sdk or s in exists18
             or s.startswith(('_$s11Observation', '_$s9SwiftData', '_$s18_SwiftData_SwiftUI', '_$s2os21OSAllocatedUnfairLock', '_$ss8Duration', '_$ss5Clock', '_$ss15ContinuousClock', '_$ss15SuspendingClock', '_$ss15InstantProtocol'))
-            or provided[s] in ('EncoreArraySpec15', 'EncoreClock15', 'EncoreOS15', 'EncoreFoundation15', 'EncoreStringProcessing15', 'EncoreActivityKit15', 'EncoreTraits15', 'missing/runtime/SmallEntries.s')
+            or provided[s] in (
+                'EncoreArraySpec15', 'EncoreClock15', 'EncoreOS15', 'EncoreFoundation15',
+                'EncoreStringProcessing15', 'EncoreActivityKit15', 'EncoreTraits15',
+                'EncoreStreamCompat', 'Dispatch@attrs', 'EncoreDispatchInit', 'EncoreDispatchShim',
+                'EncoreUnitCurve', 'EncoreLazyState', 'EncoreTransitions', 'EncoreBindable', 'EncoreSwiftUIExt',
+                'missing/runtime/SmallEntries.s', '../tweak/ios15/compat/ArrayCopy15.s',
+            )
         )
         and s not in have15
     )
