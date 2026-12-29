@@ -416,89 +416,42 @@ def build_companion_dylibs(run, have15):
             print('LINK FAILED', leaf, err2[-600:])
             code = code or c2
 
-    # 2. libswiftObservation.dylib (reexport EncoreApps15.dylib 的所有 _$s11Observation* 符号)
-    obs_exports = sorted(s for s in defined_names(main_lib) if s.startswith('_$s11Observation'))
-    obs_list = OUT / 'obs_exports.txt'
-    obs_list.write_text('\n'.join(obs_exports) + '\n')
+    # 2. 统一从 EncoreApps15.dylib 重导出 Observation / Synchronization / ImagePlayground / ContactProvider
+    # 优势：零重复 Swift 类型元数据、无 18.6 同名 tbd 自链冲突、并自动复用 EncoreApps15 的弱链接与符号补丁
+    main_exports = defined_names(main_lib)
     obs_anchor = OUT / 'obs_anchor.o'
     _, c_anc, err_anc = run('obs_anchor', ['clang', '-target', f'arm64-apple-ios{MIN_IOS}', '-O2', '-nostdinc', '-c', SHIMS / 'observation/Anchor.c', '-o', obs_anchor])
     if c_anc:
         print('COMPILE FAILED obs_anchor:', err_anc)
-        code = 1
-    else:
-        _, c_obs, err_obs = run('libswiftObservation', [
+        return 1
+
+    reexport_specs = [
+        ('libswiftObservation.dylib', '/usr/lib/swift/libswiftObservation.dylib', ('_$s11Observation',)),
+        ('libswiftSynchronization.dylib', '/usr/lib/swift/libswiftSynchronization.dylib', ('_$s15Synchronization', '_$sS', '_$ss')),
+        ('ImagePlayground', '/System/Library/Frameworks/ImagePlayground.framework/ImagePlayground', ('_$s15ImagePlayground',)),
+        ('ContactProvider', '/System/Library/Frameworks/ContactProvider.framework/ContactProvider', ('_$s15ContactProvider',)),
+    ]
+    for out_name, install_name, prefixes in reexport_specs:
+        if out_name == 'libswiftSynchronization.dylib':
+            syms = sorted(s for s in main_exports if '15Synchronization' in s)
+        else:
+            syms = sorted(s for s in main_exports if s.startswith(prefixes))
+        sym_list = OUT / (out_name + '.exports.txt')
+        sym_list.write_text('\n'.join(syms) + '\n')
+        cmd = [
             'xcrun', 'ld', '-dylib', '-arch', 'arm64', '-platform_version', 'ios', MIN_IOS, mac_sdk.SDK_VERSION,
-            '-install_name', '/usr/lib/swift/libswiftObservation.dylib',
+            '-install_name', install_name,
             '-compatibility_version', '1.0', '-current_version', '1.0',
-            '-reexported_symbols_list', obs_list, obs_anchor, main_lib, libsys,
-            '-o', OUT / 'libswiftObservation.dylib',
-        ])
-        if c_obs:
-            print('LINK FAILED libswiftObservation:', err_obs[-800:])
+            obs_anchor, main_lib, libsys, '-o', OUT / out_name,
+        ]
+        if syms:
+            cmd[cmd.index(obs_anchor):cmd.index(obs_anchor)] = ['-reexported_symbols_list', sym_list]
+        _, c_re, err_re = run(out_name, cmd)
+        if c_re:
+            print(f'LINK FAILED {out_name}:', err_re[-800:])
             code = 1
         else:
-            print(f'[ios15] libswiftObservation.dylib: {len(obs_exports)} re-exports')
-
-    # 3. libswiftSynchronization.dylib (独立编译，直接链接 15.6.1 tbds 确保零未知依赖)
-    sync_obj = OUT / 'sync_standalone.o'
-    sync_sources = [*sorted((SHIMS / 'synchronization').glob('*.swift')), SHIMS / 'missing/runtime/AtomicInt.swift']
-    _, c_so, err_so = run('sync_obj', [
-        *SWIFT, '-module-name', 'Synchronization',
-        '-enable-experimental-feature', 'StaticExclusiveOnly',
-        '-enable-experimental-feature', 'RawLayout',
-        '-enable-experimental-feature', 'BuiltinModule',
-        '-emit-object', *sync_sources, '-o', sync_obj,
-    ])
-    if c_so:
-        print('COMPILE FAILED Synchronization standalone:', err_so[-800:])
-        code = 1
-    else:
-        mac_sdk.as_ios(sync_obj)
-        link_sync = [
-            'xcrun', 'ld', '-dylib', '-arch', 'arm64', '-platform_version', 'ios', MIN_IOS, mac_sdk.SDK_VERSION,
-            '-o', OUT / 'libswiftSynchronization.dylib', sync_obj,
-            '-install_name', '/usr/lib/swift/libswiftSynchronization.dylib',
-            '-dead_strip', '-dead_strip_dylibs', '-ignore_auto_link',
-            tbds / 'libSystem.B.dylib.tbd',
-            tbds / 'libswiftCore.dylib.tbd',
-            tbds / 'libswiftDarwin.dylib.tbd',
-            mac_sdk.tell('clang', '-print-resource-dir') + '/lib/darwin/libclang_rt.ios.a',
-        ]
-        _, c_sl, err_sl = run('libswiftSynchronization', link_sync)
-        if c_sl:
-            print('LINK FAILED libswiftSynchronization:', err_sl[-800:])
-            code = 1
-
-    # 4. ImagePlayground & ContactProvider (独立编译，过滤掉自身同名 tbd 防止自链)
-    for fw_name, fw_sources in [
-        ('ImagePlayground', sorted((SHIMS / 'image-playground').glob('*.swift'))),
-        ('ContactProvider', [SHIMS / 'contact-provider/Availability.swift']),
-    ]:
-        fw_obj = OUT / f'{fw_name}_standalone.o'
-        _, c_fo, err_fo = run(fw_name + '_obj', [*SWIFT, '-module-name', fw_name, '-emit-object', *fw_sources, '-o', fw_obj])
-        if c_fo:
-            print(f'COMPILE FAILED {fw_name}:', err_fo[-800:])
-            code = 1
-            continue
-        mac_sdk.as_ios(fw_obj)
-        raw_link = mac_sdk.link_library(
-            OUT / fw_name, [fw_obj],
-            f'/System/Library/Frameworks/{fw_name}.framework/{fw_name}', MIN_IOS,
-            tbds, REF.parent / '18.6/tbds', ['Foundation', 'SwiftUI', 'CoreGraphics', 'Contacts'],
-        )
-        # 剔除与当前产物同名的 -weak_library <fw_name>.tbd
-        link_fw = []
-        i = 0
-        while i < len(raw_link):
-            if raw_link[i] == '-weak_library' and i + 1 < len(raw_link) and Path(str(raw_link[i + 1])).stem == fw_name:
-                i += 2
-                continue
-            link_fw.append(raw_link[i])
-            i += 1
-        _, c_fl, err_fl = run(fw_name, link_fw)
-        if c_fl:
-            print(f'LINK FAILED {fw_name}:', err_fl[-800:])
-            code = 1
+            print(f'[ios15] {out_name}: {len(syms)} re-exports')
 
     return code
 
