@@ -31,9 +31,9 @@ jobs:
           python3 -c "import numpy" 2>/dev/null || python3 -m pip install --break-system-packages numpy
           which ipsw ldid
 
-      - name: Cache Swift 6.4.2 sources
+      - name: Restore Swift 6.4.2 sources cache
         id: cache-swift
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: build/modern/swiftrt/swift-6.4.2
           key: swift-src-${{ hashFiles('scripts/modern/swiftrt/fetch_sources.sh') }}
@@ -42,9 +42,16 @@ jobs:
         if: steps.cache-swift.outputs.cache-hit != 'true'
         run: bash scripts/modern/swiftrt/fetch_sources.sh
 
-      - name: Cache iOS 15.6.1 and iOS 18.6.2 reference exports
+      - name: Save Swift 6.4.2 sources cache
+        if: steps.cache-swift.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/modern/swiftrt/swift-6.4.2
+          key: ${{ steps.cache-swift.outputs.cache-primary-key }}
+
+      - name: Restore iOS 15.6.1 and iOS 18.6.2 reference exports cache
         id: cache-refs
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             build/ios15/ref/15.6/tbds
@@ -76,6 +83,18 @@ jobs:
           ipsw extract --dyld --dyld-arch arm64e --remote "$IOS18_IPSW" -o /tmp/dsc18
           python3 tweak/ios15/reference.py 18.6 /tmp/dsc18
           rm -rf /tmp/dsc18
+
+      - name: Save reference exports cache immediately
+        if: steps.cache-refs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/ios15/ref/15.6/tbds
+            build/ios15/ref/15.6/have.txt
+            build/ios15/ref/18.6/tbds
+            build/ios15/ref/18.6/have.txt
+            build/ios15/sdk.txt
+          key: ${{ steps.cache-refs.outputs.cache-primary-key }}
 
       - name: Build iOS 15.6.1 compatibility library & companion dylibs
         run: |

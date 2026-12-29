@@ -214,7 +214,7 @@ CSOURCES = [
     '../tweak/ios17/compat/WebCallback.m', '../tweak/ios17/compat/Traits17.m',
     '../tweak/ios17/compat/SearchTab17.m', '../tweak/ios17/compat/Resolvers17.s',
     '../tweak/ios17/compat/StaticArrays17.c', '../tweak/ios17/compat/Descriptors17.s',
-    '../tweak/ios17/compat/ModelContainer17.s', '../tweak/ios17/compat/Finance17.c',
+    '../tweak/ios17/compat/Finance17.c',
     '../tweak/ios17/compat/Encore17.c',
 ]
 
@@ -299,33 +299,55 @@ def swift_runtime_extras(run, objects):
             return name, code, error
         objects[stem] = out
 
-    # 2. PackNames17 + TypeNameDecoder（共享 demangler，使用 ld -r 隐藏内部符号）
-    dem_sources = [
-        IOS17 / 'compat/PackNames17.cpp',
-        proto / 'lookup.cpp',
-        proto / 'conformances.cpp',
+    # 2. PackNames17 与 TypeNameDecoder 分别独立 ld -r（避免共享 demangler 或内部符号冲突）
+    dem_common = [
         *(support / (n + '.cpp') for n in ('SmallVector', 'ErrorHandling')),
         *(demangling / (n + '.cpp') for n in (
             'Demangler', 'ManglingUtils', 'Punycode', 'Remangler', 'OldRemangler',
             'NodeDumper', 'NodePrinter', 'DemanglingErrorHandling', 'CrashReporter',
         )),
     ]
-    parts = []
-    for src in dem_sources:
-        part = OUT / ('rt_%s.part' % src.stem)
-        name, code, error = run('SwiftRT/' + src.stem, [*cxx, src, '-o', part])
+    common_parts = []
+    for src in dem_common:
+        part = OUT / ('dem_%s.part' % src.stem)
+        name, code, error = run('Demangler/' + src.stem, [*cxx, src, '-o', part])
         if code:
             return name, code, error
-        parts.append(part)
-    out = OUT / 'SwiftRTDecoder.o'
-    objects['SwiftRTDecoder'] = out
-    return run('SwiftRTDecoder', [
+        common_parts.append(part)
+
+    # 2a. PackNames17.o
+    pn_part = OUT / 'rt_PackNames17.part'
+    name, code, error = run('PackNames17', [*cxx, IOS17 / 'compat/PackNames17.cpp', '-o', pn_part])
+    if code:
+        return name, code, error
+    pn_out = OUT / 'PackNames17.o'
+    name, code, error = run('PackNames17-ld', [
+        'ld', '-r', '-arch', 'arm64', '-exported_symbol', '_encore_pack_conformances',
+        pn_part, *common_parts, '-o', pn_out,
+    ])
+    if code:
+        return name, code, error
+    objects['PackNames17'] = pn_out
+
+    # 2b. TypeNameDecoder.o
+    dec_parts = []
+    for src in (proto / 'lookup.cpp', proto / 'conformances.cpp'):
+        part = OUT / ('rt_%s.part' % src.stem)
+        name, code, error = run('TypeDecoder/' + src.stem, [*cxx, src, '-o', part])
+        if code:
+            return name, code, error
+        dec_parts.append(part)
+    dec_out = OUT / 'TypeNameDecoder.o'
+    name, code, error = run('TypeNameDecoder-ld', [
         'ld', '-r', '-arch', 'arm64',
-        '-exported_symbol', '_encore_pack_conformances',
         '-exported_symbol', '_encore_decode_type_name',
         '-exported_symbol', '_encore_opaque_argument',
-        *parts, '-o', out,
+        *dec_parts, *common_parts, '-o', dec_out,
     ])
+    if code:
+        return name, code, error
+    objects['TypeNameDecoder'] = dec_out
+    return 'SwiftRTExtras', 0, ''
 
 
 def compile_observation_and_swiftdata(run, objects):
@@ -338,12 +360,12 @@ def compile_observation_and_swiftdata(run, objects):
         return name, code, err
     objects['Observation'] = obs_out
 
-    # SwiftData + _SwiftData_SwiftUI
+    # SwiftData + _SwiftData_SwiftUI（加 -enable-testing 供 Query.swift 的 @testable import SwiftData 使用）
     sd_dir = SHIMS / 'swiftdata'
     sd_out = OUT / 'SwiftData.o'
     sd_mod = OUT / 'SwiftData.swiftmodule'
     name, code, err = run('SwiftData', [
-        *SWIFT, '-module-name', 'SwiftData', '-emit-module', '-emit-module-path', sd_mod,
+        *SWIFT, '-enable-testing', '-module-name', 'SwiftData', '-emit-module', '-emit-module-path', sd_mod,
         '-emit-object', *sorted(sd_dir.glob('*.swift')), '-o', sd_out,
     ])
     if code:
@@ -628,7 +650,9 @@ def main():
         failed = [(n, e) for n, c, e in (j.result() for j in jobs) if c]
 
     for name, error in failed:
-        print('NOT COMPILED', name, '|', '\n   '.join([l.rsplit('/', 1)[-1] for l in error.splitlines() if 'error:' in l and l[:1] != ' '][:14])[:1800])
+        err_lines = [l.rsplit('/', 1)[-1] for l in error.splitlines() if 'error:' in l and l[:1] != ' '][:14]
+        summary = '\n   '.join(err_lines) if err_lines else error.strip()[-800:]
+        print('NOT COMPILED', name, '|', summary[:1800])
         objects.pop(name, None)
 
     defined = {s for p in objects.values() if p.exists() for s in defined_names(p)}
@@ -700,6 +724,17 @@ def main():
         views.write_bytes(objects['EncoreViews'].read_bytes())
         objects['EncoreViews'] = views
         compat_symbols.keep_system_names(views)
+    # 消除已知重复定义符号（避免 ld-prime duplicate atom assertion）
+    for obj_key, dup_sym in [
+        ('EncoreFoundationSeam', '_$sSS10FoundationE11_charactersSSAA16AttributedStringV13CharacterViewV_tcfC'),
+        ('missing/frameworks/VisionBridge.m', '_VNBarcodeSymbologyMSIPlessey'),
+        ('../tweak/ios17/compat/WebCredentials17.m', '_$s7SwiftUI20ScrollTargetBehaviorPAAE18_updateEnvironment_7contextyAA0G6ValuesVz_AA01_cdeG7ContextVtF'),
+    ]:
+        if obj_key in objects and objects[obj_key].exists():
+            dedup_o = OUT / ('dedup_' + objects[obj_key].name)
+            _, rc_d, _ = run('dedup-' + obj_key, ['ld', '-r', '-arch', 'arm64', '-unexported_symbol', dup_sym, objects[obj_key], '-o', dedup_o])
+            if not rc_d:
+                objects[obj_key] = dedup_o
 
     aliases = dict(reversed(l.split()) for l in (SHIMS / 'mobile/aliases.txt').read_text().splitlines() if l.strip())
     ours, theirs = '_$s10AppIntents27EncoreResolverSpecificationV', '_$s10AppIntents28ResolverSpecificationBuilderO0D0V'
@@ -830,14 +865,27 @@ def main():
     use = set(objects) - idle
     print('not needed:', ' '.join(sorted(n for n in idle if n in objects)))
 
+    # 仅导出实际在最终输入对象中存在的符号，并严格去重 aliases（禁止别名目标重复或与真实符号同名导致 ld-prime 断言崩溃）
+    real_defined = {s for n in use for s in defined_names(objects[n])}
+    clean_aliases = {}
+    for a, b in [*alias.items(), *((m, s) for s, m in thunks.items())]:
+        if a == b:
+            continue
+        if a not in real_defined:
+            continue
+        if b in real_defined:
+            continue
+        if b not in clean_aliases:
+            clean_aliases[b] = a
+
     exports_all = have + [s for s in [*FORCED, *REPLACED.values(), *OWN, *STANDINS] if s not in have]
-    # 仅导出实际在最终输入对象中存在的符号（避免因可选模块未编过导致 ld 报错）
-    real_in_use = {s for n in use for s in defined_names(objects[n])} | set(alias.values()) | set(thunks.keys())
-    exports_final = [s for s in exports_all if s in real_in_use]
+    available_after_alias = real_defined | set(clean_aliases.keys())
+    exports_final = sorted(dict.fromkeys(s for s in exports_all if s in available_after_alias))
+    exports_set = set(exports_final)
     (OUT / 'exports').write_text('\n'.join(exports_final) + '\n')
     (OUT / 'aliases').write_text(''.join(
-        f'{a} {b}\n' for a, b in [*alias.items(), *((m, s) for s, m in thunks.items())]
-        if b in exports_final
+        f'{a} {b}\n' for b, a in sorted(clean_aliases.items())
+        if b in exports_set
     ))
 
     frameworks = (
