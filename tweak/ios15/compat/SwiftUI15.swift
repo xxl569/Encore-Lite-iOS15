@@ -181,6 +181,29 @@ extension View {
     public func formStyle<S: FormStyle>(_ style: S) -> some View { self }
     public func scrollTargetLayout(isEnabled: Bool = true) -> some View { self }
     public func scrollPosition<T: Hashable>(id: Binding<T?>, anchor: UnitPoint? = nil) -> some View { self }
+
+    public func overlayPreferenceValue<K: PreferenceKey, V: View>(
+        _ key: K.Type = K.self,
+        alignment: Alignment,
+        @ViewBuilder _ transform: @escaping (K.Value) -> V
+    ) -> some View {
+        modifier(EncoreSwiftUI15::_OverlayPreferenceModifier<K, V>(alignment: alignment, transform: transform))
+    }
+
+    public func backgroundPreferenceValue<K: PreferenceKey, V: View>(
+        _ key: K.Type = K.self,
+        alignment: Alignment,
+        @ViewBuilder _ transform: @escaping (K.Value) -> V
+    ) -> some View {
+        modifier(EncoreSwiftUI15::_BackgroundPreferenceModifier<K, V>(alignment: alignment, transform: transform))
+    }
+
+    public func tint<S: ShapeStyle>(_ tint: S?) -> some View {
+        if let color = tint as? Color {
+            return AnyView(self.accentColor(color))
+        }
+        return AnyView(self)
+    }
 }
 
 // MARK: - iOS 16.0 核心容器视图与图形兼容层（ViewThatFits / NavigationStack / LabeledContent / UnevenRoundedRectangle / AnyShape / Grid / ContentTransition / ButtonMenuStyle / UIHostingControllerSizingOptions）
@@ -476,5 +499,120 @@ public struct NavigationSplitView<Sidebar: View, Content: View, Detail: View>: V
             sidebar
             detail
         }
+    }
+}
+
+// MARK: - iOS 16.0 高频控件与基础值补齐（TextField axis / Image / Environment / Alignment / FormStyle / Gradient.ColorSpace / ProposedViewSize / RectangleCornerRadii）
+
+extension TextField where Label == Text {
+    public init(_ titleKey: LocalizedStringKey, text: Binding<String>, axis: Axis) {
+        self.init(titleKey, text: text)
+    }
+
+    public init<S: StringProtocol>(_ title: S, text: Binding<String>, axis: Axis) {
+        self.init(title, text: text)
+    }
+
+    public init(_ titleKey: LocalizedStringKey, text: Binding<String>, prompt: Text?, axis: Axis) {
+        self.init(titleKey, text: text, prompt: prompt)
+    }
+
+    public init<S: StringProtocol>(_ title: S, text: Binding<String>, prompt: Text?, axis: Axis) {
+        self.init(title, text: text, prompt: prompt)
+    }
+}
+
+extension Image {
+    public init(_ name: String, variableValue: Double?, bundle: Bundle? = nil) {
+        self.init(name, bundle: bundle)
+    }
+
+    public init(
+        size: CGSize,
+        label: Text? = nil,
+        opaque: Bool = false,
+        colorMode: ColorRenderingMode = .nonLinear,
+        renderer: @escaping (inout GraphicsContext) -> Void
+    ) {
+        let w = Swift.max(1, size.width)
+        let h = Swift.max(1, size.height)
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = opaque
+        let img = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: format).image { _ in }
+        self.init(uiImage: img)
+    }
+}
+
+private struct _EncoreContentTransitionKey: EnvironmentKey {
+    static let defaultValue: EncoreSwiftUI15::ContentTransition = .identity
+}
+
+extension EnvironmentValues {
+    public var contentTransition: EncoreSwiftUI15::ContentTransition {
+        get { self[_EncoreContentTransitionKey.self] }
+        set { self[_EncoreContentTransitionKey.self] = newValue }
+    }
+}
+
+extension HorizontalAlignment {
+    public static var listRowSeparatorLeading: HorizontalAlignment { .leading }
+    public static var listRowSeparatorTrailing: HorizontalAlignment { .trailing }
+}
+
+extension FormStyle where Self == EncoreSwiftUI15::GroupedFormStyle {
+    public static var grouped: EncoreSwiftUI15::GroupedFormStyle { EncoreSwiftUI15::GroupedFormStyle() }
+}
+
+extension Gradient {
+    public struct ColorSpace: Hashable, Sendable {
+        @usableFromInline let rawValue: Int
+        @usableFromInline init(_ rawValue: Int) { self.rawValue = rawValue }
+        public static var device: Gradient.EncoreSwiftUI15::ColorSpace { .init(0) }
+        public static var perceptual: Gradient.EncoreSwiftUI15::ColorSpace { .init(1) }
+    }
+}
+
+public struct ProposedViewSize: Equatable, Sendable {
+    public var width: CGFloat?
+    public var height: CGFloat?
+
+    public init(width: CGFloat?, height: CGFloat?) {
+        self.width = width
+        self.height = height
+    }
+
+    public init(_ size: CGSize) {
+        self.width = size.width
+        self.height = size.height
+    }
+
+    public static let zero = EncoreSwiftUI15::ProposedViewSize(width: 0, height: 0)
+    public static let unspecified = EncoreSwiftUI15::ProposedViewSize(width: nil, height: nil)
+    public static let infinity = EncoreSwiftUI15::ProposedViewSize(width: .infinity, height: .infinity)
+}
+
+public struct RectangleCornerRadii: Equatable, Sendable {
+    public var topLeading: CGFloat
+    public var bottomLeading: CGFloat
+    public var bottomTrailing: CGFloat
+    public var topTrailing: CGFloat
+
+    public init(
+        topLeading: CGFloat = 0,
+        bottomLeading: CGFloat = 0,
+        bottomTrailing: CGFloat = 0,
+        topTrailing: CGFloat = 0
+    ) {
+        self.topLeading = topLeading
+        self.bottomLeading = bottomLeading
+        self.bottomTrailing = bottomTrailing
+        self.topTrailing = topTrailing
+    }
+
+    public init(topLeft: CGFloat = 0, topRight: CGFloat = 0, bottomRight: CGFloat = 0, bottomLeft: CGFloat = 0) {
+        self.topLeading = topLeft
+        self.topTrailing = topRight
+        self.bottomTrailing = bottomRight
+        self.bottomLeading = bottomLeft
     }
 }
