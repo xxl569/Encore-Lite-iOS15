@@ -17,7 +17,7 @@
   <key>CFBundleShortVersionString</key>
   <string>0.5.7</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>2</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>MinimumOSVersion</key>
@@ -34,8 +34,6 @@
   <true/>
   <key>UILaunchScreen</key>
   <dict/>
-  <key>UIApplicationSceneManifest</key>
-  <dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
   <key>CFBundleURLTypes</key>
   <array><dict>
     <key>CFBundleURLName</key><string>dev.px86.encorelite</string>

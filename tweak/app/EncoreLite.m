@@ -149,9 +149,19 @@ static NSString *settle(NSMutableDictionary<NSString *, NSDate *> *asked) {
 // opened for the first time after that. What is chosen in Settings later stays.
 // In /var/preferences/com.apple.networkextension.plist these are WiFiBehavior and CellularBehavior: 1 is no, 2 is yes.
 static NSString *const kMayUse = @"kCTCellularDataUsagePolicyAlwaysAllow";
+static void encoreNoopCTCallback(CFTypeRef conn, CFStringRef notification, CFDictionaryRef info) {
+    (void)conn; (void)notification; (void)info;
+}
 static CFTypeRef telephony(void) {
-    CFTypeRef (*connect)(CFAllocatorRef, void *, void *) = dlsym(dlopen("/System/Library/Frameworks/CoreTelephony.framework/CoreTelephony", RTLD_LAZY), "_CTServerConnectionCreate");
-    return connect ? connect(NULL, NULL, NULL) : NULL;
+    void *h = dlopen("/System/Library/Frameworks/CoreTelephony.framework/CoreTelephony", RTLD_LAZY);
+    if (!h) return NULL;
+    // 优先使用安全的队列版接口，回退到带非空回调指针的 _CTServerConnectionCreate（避免 iOS 15 空回调崩溃）
+    CFTypeRef (*createOnQueue)(CFAllocatorRef, CFStringRef, dispatch_queue_t, void *) = dlsym(h, "_CTServerConnectionCreateOnTargetQueue");
+    if (createOnQueue) {
+        return createOnQueue(kCFAllocatorDefault, (__bridge CFStringRef)NSBundle.mainBundle.bundleIdentifier, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), NULL);
+    }
+    CFTypeRef (*connect)(CFAllocatorRef, void *, void *) = dlsym(h, "_CTServerConnectionCreate");
+    return connect ? connect(kCFAllocatorDefault, (void *)encoreNoopCTCallback, NULL) : NULL;
 }
 static NSDictionary *networkPolicy(void) {
     CFTypeRef server = telephony(); CFDictionaryRef policy = NULL;         // first: it loads the library
@@ -883,7 +893,9 @@ static NSString *sizeText(unsigned long long bytes) { return [NSByteCountFormatt
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)identifier format:(int)format scale:(CGFloat)scale;
 @end
 // In the size of the Home Screen (2): iOS keeps what it drew, and of a size only this app asks for that can be an empty one, from while the app was replaced.
-static UIImage *noIcon(void) { return [UIImage systemImageNamed:@"app.dashed"]; }
+static UIImage *noIcon(void) {
+    return [UIImage systemImageNamed:@"app.dashed"] ?: [UIImage systemImageNamed:@"app"] ?: [UIImage new];
+}
 static UIImage *iconOf(NSString *identifier) {
     UIImage *icon = [UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]
         ? [UIImage _applicationIconImageForBundleIdentifier:identifier format:2 scale:UIScreen.mainScreen.scale] : nil;
@@ -932,18 +944,26 @@ static NSComparisonResult compareVersions(NSString *one, NSString *two) {
 }
 - (void)load:(BOOL)again {
     if (!again && (_loading || (_when && _when.timeIntervalSinceNow > -1800))) return;
-    dlopen("/System/Library/PrivateFrameworks/AppStoreDaemon.framework/AppStoreDaemon", RTLD_LAZY);
-    id store = [NSClassFromString(@"ASDSoftwareUpdatesStore") new]; NSObject *run = _run = [NSObject new];
-    SEL reload = NSSelectorFromString(@"reloadFromServerWithCompletionBlock:"), get = NSSelectorFromString(@"getUpdatesWithCompletionBlock:");
-    _loading = YES; _error = nil; [self changed];
-    if (![store respondsToSelector:reload] || ![store respondsToSelector:get]) { [self end:run apps:nil error:EL(@"newer.missing")]; return; }
-    ((void (*)(id, SEL, id))objc_msgSend)(store, reload, ^(id first, id second) {
-        ((void (*)(id, SEL, id))objc_msgSend)(store, get, ^(NSArray *updates, NSError *error) {
-            if ([updates isKindOfClass:NSArray.class]) [self lookUp:updates run:run];
-            else [self end:run apps:nil error:error.localizedDescription ?: EL(@"newer.silent")];
+    @try {
+        dlopen("/System/Library/PrivateFrameworks/AppStoreDaemon.framework/AppStoreDaemon", RTLD_LAZY);
+        Class storeCls = NSClassFromString(@"ASDSoftwareUpdatesStore");
+        id store = storeCls ? [storeCls new] : nil;
+        NSObject *run = _run = [NSObject new];
+        SEL reload = NSSelectorFromString(@"reloadFromServerWithCompletionBlock:"), get = NSSelectorFromString(@"getUpdatesWithCompletionBlock:");
+        _loading = YES; _error = nil; [self changed];
+        if (!store || ![store respondsToSelector:reload] || ![store respondsToSelector:get]) { [self end:run apps:nil error:EL(@"newer.missing")]; return; }
+        // iOS 15/16 中 reloadFromServerWithCompletionBlock: 首个回调参数为 BOOL，绝不能用 ARC 的 id 接收（否则释放 0x1 直接 SIGSEGV）
+        ((void (*)(id, SEL, id))objc_msgSend)(store, reload, ^(BOOL reloaded, NSError *reloadError) {
+            (void)reloaded; (void)reloadError;
+            ((void (*)(id, SEL, id))objc_msgSend)(store, get, ^(NSArray *updates, NSError *error) {
+                if ([updates isKindOfClass:NSArray.class]) [self lookUp:updates run:run];
+                else [self end:run apps:nil error:error.localizedDescription ?: EL(@"newer.silent")];
+            });
         });
-    });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self end:run apps:nil error:EL(@"newer.silent")]; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self end:run apps:nil error:EL(@"newer.silent")]; });
+    } @catch (NSException *ex) {
+        [self end:_run apps:nil error:ex.reason ?: EL(@"newer.silent")];
+    }
 }
 - (void)lookUp:(NSArray *)updates run:(NSObject *)run {
     NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *byCountry = [NSMutableDictionary dictionary]; NSMutableDictionary *installed = [NSMutableDictionary dictionary];
@@ -1249,7 +1269,7 @@ static NSString *const kClear = @"logs";    // a request without an app
     _decryptDay.menu = [UIMenu menuWithTitle:@"" children:choices];
     NSMutableAttributedString *title = [[NSMutableAttributedString alloc] initWithString:[names[now] stringByAppendingString:@" "] attributes:@{NSFontAttributeName: _decryptDay.titleLabel.font}];
     UIImage *arrows = [UIImage systemImageNamed:@"chevron.up.chevron.down" withConfiguration:[UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleFootnote]];
-    [title appendAttributedString:[NSAttributedString attributedStringWithAttachment:[NSTextAttachment textAttachmentWithImage:[arrows imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]]]];
+    if (arrows) [title appendAttributedString:[NSAttributedString attributedStringWithAttachment:[NSTextAttachment textAttachmentWithImage:[arrows imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]]]];
     [_decryptDay setAttributedTitle:title forState:UIControlStateNormal];
     [_decryptDay sizeToFit];
 }
@@ -1352,7 +1372,7 @@ static NSString *const kClear = @"logs";    // a request without an app
 }
 - (void)confirm:(NSMutableDictionary *)app from:(NSString *)copy found:(NSDictionary<NSString *, NSString *> *)found {
     app[@"says"] = EL(@"import.waits");
-    if (found[@"installed"]) [_icons setObject:iconOf(found[@"id"]) forKey:found[@"id"]];        // while it is still there
+    if (found[@"installed"]) { UIImage *ic = iconOf(found[@"id"]); if (ic) [_icons setObject:ic forKey:found[@"id"]]; }        // while it is still there
     [self reload];
     NSString *title, *message, *go;
     if (found[@"installed"]) {          // it would take the place of an app with data
@@ -1544,7 +1564,7 @@ static NSString *const kClear = @"logs";    // a request without an app
         content.secondaryText = [self describe:app color:&color];
         content.secondaryTextProperties.color = color; content.secondaryTextProperties.numberOfLines = 2;
         UIImage *icon = [_icons objectForKey:identifier];
-        if (!icon && ![self fileOf:identifier]) [_icons setObject:(icon = iconOf(identifier)) forKey:identifier];
+        if (!icon && ![self fileOf:identifier]) { icon = iconOf(identifier); if (icon) [_icons setObject:icon forKey:identifier]; }
         content.image = icon ?: noIcon();
         content.imageProperties.maximumSize = content.imageProperties.reservedLayoutSize = CGSizeMake(36, 36);
         content.imageProperties.tintColor = UIColor.tertiaryLabelColor;
@@ -1833,6 +1853,12 @@ static NSString *const kClear = @"logs";    // a request without an app
 }
 @end
 
+static void encoreExceptionHandler(NSException *e) {
+    NSString *dump = [NSString stringWithFormat:@"%@\n%@\n%@\n", e.name, e.reason, e.callStackSymbols];
+    [dump writeToFile:@"/private/var/tmp/encorelite-last-exception.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 int main(int argc, char **argv) {
+    NSSetUncaughtExceptionHandler(encoreExceptionHandler);
     @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class)); }
 }
