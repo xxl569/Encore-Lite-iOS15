@@ -454,17 +454,22 @@ def build_companion_dylibs(run, have15):
         code = 1
     else:
         mac_sdk.as_ios(sync_obj)
-        link_sync = mac_sdk.link_library(
-            OUT / 'libswiftSynchronization.dylib', [sync_obj],
-            '/usr/lib/swift/libswiftSynchronization.dylib', MIN_IOS,
-            tbds, REF.parent / '18.6/tbds', [],
-        )
+        link_sync = [
+            'xcrun', 'ld', '-dylib', '-arch', 'arm64', '-platform_version', 'ios', MIN_IOS, mac_sdk.SDK_VERSION,
+            '-o', OUT / 'libswiftSynchronization.dylib', sync_obj,
+            '-install_name', '/usr/lib/swift/libswiftSynchronization.dylib',
+            '-dead_strip', '-dead_strip_dylibs', '-ignore_auto_link',
+            tbds / 'libSystem.B.dylib.tbd',
+            tbds / 'libswiftCore.dylib.tbd',
+            tbds / 'libswiftDarwin.dylib.tbd',
+            mac_sdk.tell('clang', '-print-resource-dir') + '/lib/darwin/libclang_rt.ios.a',
+        ]
         _, c_sl, err_sl = run('libswiftSynchronization', link_sync)
         if c_sl:
             print('LINK FAILED libswiftSynchronization:', err_sl[-800:])
             code = 1
 
-    # 4. ImagePlayground & ContactProvider (独立编译，全部 minOS=15.0)
+    # 4. ImagePlayground & ContactProvider (独立编译，过滤掉自身同名 tbd 防止自链)
     for fw_name, fw_sources in [
         ('ImagePlayground', sorted((SHIMS / 'image-playground').glob('*.swift'))),
         ('ContactProvider', [SHIMS / 'contact-provider/Availability.swift']),
@@ -476,11 +481,20 @@ def build_companion_dylibs(run, have15):
             code = 1
             continue
         mac_sdk.as_ios(fw_obj)
-        link_fw = mac_sdk.link_library(
+        raw_link = mac_sdk.link_library(
             OUT / fw_name, [fw_obj],
             f'/System/Library/Frameworks/{fw_name}.framework/{fw_name}', MIN_IOS,
             tbds, REF.parent / '18.6/tbds', ['Foundation', 'SwiftUI', 'CoreGraphics', 'Contacts'],
         )
+        # 剔除与当前产物同名的 -weak_library <fw_name>.tbd
+        link_fw = []
+        i = 0
+        while i < len(raw_link):
+            if raw_link[i] == '-weak_library' and i + 1 < len(raw_link) and Path(str(raw_link[i + 1])).stem == fw_name:
+                i += 2
+                continue
+            link_fw.append(raw_link[i])
+            i += 1
         _, c_fl, err_fl = run(fw_name, link_fw)
         if c_fl:
             print(f'LINK FAILED {fw_name}:', err_fl[-800:])
