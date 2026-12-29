@@ -1,0 +1,197 @@
+// iOS 16 SwiftUI Layout 协议与容器全家桶（Layout / _LayoutRoot / AnyLayout / HStackLayout / VStackLayout / GridLayout / LayoutSubviews / LayoutValueKey）
+// 编译参数：-module-name EncoreLayout15 -Xfrontend -module-abi-name SwiftUI
+import SwiftUI
+
+public protocol LayoutValueKey {
+    associatedtype Value
+    static var defaultValue: Self.Value { get }
+}
+
+public struct LayoutProperties: Sendable {
+    public var stackOrientation: Axis?
+    public init() { self.stackOrientation = nil }
+}
+
+public struct ViewSpacing: Sendable {
+    public static let zero = EncoreLayout15::ViewSpacing()
+    public init() {}
+    public mutating func formUnion(_ other: EncoreLayout15::ViewSpacing, edges: Edge.Set = .all) {}
+    public func distance(to next: EncoreLayout15::ViewSpacing, along axis: Axis) -> CGFloat { 0 }
+}
+
+public struct LayoutSubview: Equatable {
+    private var _dims: ViewDimensions?
+    public var priority: Double { 0 }
+
+    public func sizeThatFits(_ proposal: SwiftUI.ProposedViewSize) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
+
+    public func dimensions(in proposal: SwiftUI.ProposedViewSize) -> ViewDimensions {
+        if let d = _dims { return d }
+        fatalError("LayoutSubview.dimensions unavailable on iOS 15")
+    }
+
+    public func place(at position: CGPoint, anchor: UnitPoint = .topLeading, proposal: SwiftUI.ProposedViewSize) {}
+
+    public subscript<K: EncoreLayout15::LayoutValueKey>(key: K.Type) -> K.Value {
+        K.defaultValue
+    }
+
+    public static func == (lhs: EncoreLayout15::LayoutSubview, rhs: EncoreLayout15::LayoutSubview) -> Bool { true }
+}
+
+public struct LayoutSubviews: RandomAccessCollection, Equatable {
+    public var layoutDirection: LayoutDirection = .leftToRight
+    private var items: [EncoreLayout15::LayoutSubview] = []
+    public var startIndex: Int { 0 }
+    public var endIndex: Int { items.count }
+    public subscript(index: Int) -> EncoreLayout15::LayoutSubview { items[index] }
+    public static func == (lhs: EncoreLayout15::LayoutSubviews, rhs: EncoreLayout15::LayoutSubviews) -> Bool {
+        lhs.items == rhs.items
+    }
+}
+
+public protocol Layout: Animatable {
+    associatedtype Cache = Void
+    static var layoutProperties: EncoreLayout15::LayoutProperties { get }
+    func makeCache(subviews: EncoreLayout15::LayoutSubviews) -> Cache
+    func updateCache(_ cache: inout Cache, subviews: EncoreLayout15::LayoutSubviews)
+    func spacing(subviews: EncoreLayout15::LayoutSubviews, cache: inout Cache) -> EncoreLayout15::ViewSpacing
+    func sizeThatFits(proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Cache) -> CGSize
+    func placeSubviews(in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Cache)
+    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Cache) -> CGFloat?
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Cache) -> CGFloat?
+    static func _makeLayoutView(root: _GraphValue<Self>, inputs: _ViewInputs, body: (_Graph, _ViewInputs) -> _ViewListOutputs) -> _ViewOutputs
+}
+
+extension EncoreLayout15::Layout {
+    var _encoreEmptyLayoutView: EmptyView { EmptyView() }
+    public static var layoutProperties: EncoreLayout15::LayoutProperties { EncoreLayout15::LayoutProperties() }
+    public func updateCache(_ cache: inout Cache, subviews: EncoreLayout15::LayoutSubviews) {}
+    public func spacing(subviews: EncoreLayout15::LayoutSubviews, cache: inout Cache) -> EncoreLayout15::ViewSpacing { .zero }
+    public func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Cache) -> CGFloat? { nil }
+    public func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Cache) -> CGFloat? { nil }
+    public static func _makeLayoutView(root: _GraphValue<Self>, inputs: _ViewInputs, body: (_Graph, _ViewInputs) -> _ViewListOutputs) -> _ViewOutputs {
+        EmptyView._makeView(view: root[\._encoreEmptyLayoutView], inputs: inputs)
+    }
+}
+
+extension EncoreLayout15::Layout where Cache == Void {
+    public func makeCache(subviews: EncoreLayout15::LayoutSubviews) {}
+}
+
+public struct HStackLayout: EncoreLayout15::Layout {
+    public var alignment: VerticalAlignment
+    public var spacing: CGFloat?
+
+    public init(alignment: VerticalAlignment = .center, spacing: CGFloat? = nil) {
+        self.alignment = alignment
+        self.spacing = spacing
+    }
+
+    public static var layoutProperties: EncoreLayout15::LayoutProperties {
+        var p = EncoreLayout15::LayoutProperties()
+        p.stackOrientation = .horizontal
+        return p
+    }
+
+    public func sizeThatFits(proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) {}
+}
+
+public struct VStackLayout: EncoreLayout15::Layout {
+    public var alignment: HorizontalAlignment
+    public var spacing: CGFloat?
+
+    public init(alignment: HorizontalAlignment = .center, spacing: CGFloat? = nil) {
+        self.alignment = alignment
+        self.spacing = spacing
+    }
+
+    public static var layoutProperties: EncoreLayout15::LayoutProperties {
+        var p = EncoreLayout15::LayoutProperties()
+        p.stackOrientation = .vertical
+        return p
+    }
+
+    public func sizeThatFits(proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) {}
+}
+
+public struct GridLayout: EncoreLayout15::Layout {
+    public var alignment: Alignment
+    public var horizontalSpacing: CGFloat?
+    public var verticalSpacing: CGFloat?
+
+    public init(alignment: Alignment = .center, horizontalSpacing: CGFloat? = nil, verticalSpacing: CGFloat? = nil) {
+        self.alignment = alignment
+        self.horizontalSpacing = horizontalSpacing
+        self.verticalSpacing = verticalSpacing
+    }
+
+    public func sizeThatFits(proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) {}
+}
+
+public struct AnyLayout: EncoreLayout15::Layout {
+    @usableFromInline let _renderFn: (_VariadicView.Children) -> AnyView
+
+    public init<L: EncoreLayout15::Layout>(_ layout: L) {
+        if let h = layout as? EncoreLayout15::HStackLayout {
+            self._renderFn = { children in AnyView(HStack(alignment: h.alignment, spacing: h.spacing) { ForEach(children) { $0 } }) }
+        } else if let v = layout as? EncoreLayout15::VStackLayout {
+            self._renderFn = { children in AnyView(VStack(alignment: v.alignment, spacing: v.spacing) { ForEach(children) { $0 } }) }
+        } else if let any = layout as? EncoreLayout15::AnyLayout {
+            self._renderFn = any._renderFn
+        } else if L.layoutProperties.stackOrientation == .horizontal {
+            self._renderFn = { children in AnyView(HStack { ForEach(children) { $0 } }) }
+        } else {
+            self._renderFn = { children in AnyView(VStack { ForEach(children) { $0 } }) }
+        }
+    }
+
+    public func sizeThatFits(proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) {}
+}
+
+public struct _LayoutRoot<L: EncoreLayout15::Layout>: _VariadicView_UnaryViewRoot {
+    public var layout: L
+
+    public init(_ layout: L) {
+        self.layout = layout
+    }
+
+    @ViewBuilder
+    public func body(children: _VariadicView.Children) -> some View {
+        if let h = layout as? EncoreLayout15::HStackLayout {
+            HStack(alignment: h.alignment, spacing: h.spacing) { ForEach(children) { $0 } }
+        } else if let v = layout as? EncoreLayout15::VStackLayout {
+            VStack(alignment: v.alignment, spacing: v.spacing) { ForEach(children) { $0 } }
+        } else if let any = layout as? EncoreLayout15::AnyLayout {
+            any._renderFn(children)
+        } else if L.layoutProperties.stackOrientation == .horizontal {
+            HStack { ForEach(children) { $0 } }
+        } else {
+            VStack { ForEach(children) { $0 } }
+        }
+    }
+}
+
+extension View {
+    public func layoutValue<K: EncoreLayout15::LayoutValueKey>(key: K.Type, value: K.Value) -> some View {
+        self
+    }
+}

@@ -127,6 +127,9 @@ MODULES = [
     ('EncoreFoundation15', ['../tweak/ios15/compat/Foundation15.swift'], 'Foundation', []),
     ('EncoreLocale15', ['../tweak/ios15/compat/Locale15.swift'], 'Foundation', []),
     ('EncoreSwiftUI15', ['../tweak/ios15/compat/SwiftUI15.swift'], 'SwiftUI', []),
+    ('EncoreCoord15', ['../tweak/ios15/compat/SwiftUI15Coord.swift'], 'SwiftUI', []),
+    ('EncoreLayout15', ['../tweak/ios15/compat/SwiftUI15Layout.swift'], 'SwiftUI', []),
+    ('EncorePlaceholder15', ['../tweak/ios15/compat/SwiftUI15Placeholder.swift'], None, []),
     ('EncoreUIKit15', ['../tweak/ios15/compat/UIKit15.swift'], 'UIKit', []),
     ('EncoreStringProcessing15', ['../tweak/ios15/compat/StringProcessing15.swift'], '_StringProcessing', []),
     ('EncoreStreamCompat', ['baseline/streamcompat/stream.swift'], None, []),
@@ -1027,9 +1030,13 @@ def main():
 
     critical_failed = []
     for name, error in failed:
-        err_lines = [l.rsplit('/', 1)[-1] for l in error.splitlines() if 'error:' in l and l[:1] != ' '][:14]
-        summary = '\n   '.join(err_lines) if err_lines else error.strip()[-800:]
-        print('NOT COMPILED', name, '|', summary[:1800])
+        if 'Stack dump:' in error or 'Assertion failed:' in error or 'reporting-bugs' in error:
+            crash_lines = [l.strip() for l in error.splitlines() if any(k in l for k in ('Assertion failed', 'error:', 'While ', '1.\t', '2.\t', '3.\t', '4.\t', '5.\t'))][:24]
+            summary = '\n   '.join(crash_lines) if crash_lines else error.strip()[:2200]
+        else:
+            err_lines = [l.rsplit('/', 1)[-1] for l in error.splitlines() if 'error:' in l and l[:1] != ' '][:14]
+            summary = '\n   '.join(err_lines) if err_lines else error.strip()[-800:]
+        print('NOT COMPILED', name, '|', summary[:2400])
         objects.pop(name, None)
         if name.endswith('15') or name in ('EncoreStreamCompat', 'Dispatch@attrs', 'EncoreDispatchInit', 'EncoreDispatchShim'):
             critical_failed.append(name)
@@ -1259,7 +1266,7 @@ def main():
             or s.startswith(('_$s11Observation', '_$s9SwiftData', '_$s18_SwiftData_SwiftUI', '_$s2os21OSAllocatedUnfairLock', '_$ss8Duration', '_$ss5Clock', '_$ss15ContinuousClock', '_$ss15SuspendingClock', '_$ss15InstantProtocol'))
             or provided[s] in (
                 'EncoreArraySpec15', 'EncoreClock15', 'EncoreOS15', 'EncoreFoundation15',
-                'EncoreLocale15', 'EncoreSwiftUI15', 'EncoreUIKit15',
+                'EncoreLocale15', 'EncoreSwiftUI15', 'EncoreCoord15', 'EncoreLayout15', 'EncorePlaceholder15', 'EncoreUIKit15',
                 'EncoreStringProcessing15', 'EncoreActivityKit15', 'EncoreTraits15',
                 'EncoreStreamCompat', 'Dispatch@attrs', 'EncoreDispatchInit', 'EncoreDispatchShim',
                 'EncoreUnitCurve', 'EncoreLazyState', 'EncoreTransitions', 'EncoreBindable', 'EncoreSwiftUIExt',
