@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'macOS runner label (e.g. macos-14, macos-15, macos-latest)'
+        description: 'macOS runner label (e.g. macos-26, macos-15-intel, macos-15, macos-latest)'
         required: false
-        default: 'macos-14'
+        default: 'macos-26'
 
 env:
   IOS15_IPSW: https://updates.cdn-apple.com/2022SummerFCS/fullrestores/012-52889/B5338EBD-ED5C-4637-A829-6A269A2BD916/iPhone_5.5_P3_15.6.1_19G82_Restore.ipsw
@@ -18,7 +18,7 @@ env:
 
 jobs:
   build-ios15-roothide:
-    runs-on: ${{ inputs.runner || 'macos-14' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 90
     steps:
       - name: Checkout source
