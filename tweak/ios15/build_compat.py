@@ -125,6 +125,7 @@ MODULES = [
     ('EncoreArraySpec15', ['../tweak/ios15/compat/ArraySpec15.swift'], 'Swift', []),
     ('EncoreOS15', ['../tweak/ios15/compat/OSLock15.swift'], 'os', []),
     ('EncoreFoundation15', ['../tweak/ios15/compat/Foundation15.swift'], 'Foundation', []),
+    ('EncoreStringProcessing15', ['../tweak/ios15/compat/StringProcessing15.swift'], '_StringProcessing', []),
 ]
 
 DEDUPED = {}
@@ -1035,7 +1036,7 @@ def main():
         if (
             s in wanted or s in sdk or s in exists18
             or s.startswith(('_$s11Observation', '_$s9SwiftData', '_$s18_SwiftData_SwiftUI', '_$s2os21OSAllocatedUnfairLock', '_$ss8Duration', '_$ss5Clock', '_$ss15ContinuousClock', '_$ss15SuspendingClock', '_$ss15InstantProtocol'))
-            or provided[s] in ('EncoreArraySpec15', 'EncoreClock15', 'EncoreOS15', 'EncoreFoundation15', 'EncoreActivityKit15', 'EncoreTraits15', 'missing/runtime/SmallEntries.s')
+            or provided[s] in ('EncoreArraySpec15', 'EncoreClock15', 'EncoreOS15', 'EncoreFoundation15', 'EncoreStringProcessing15', 'EncoreActivityKit15', 'EncoreTraits15', 'missing/runtime/SmallEntries.s')
         )
         and s not in have15
     )
