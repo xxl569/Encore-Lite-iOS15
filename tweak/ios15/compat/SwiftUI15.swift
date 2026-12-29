@@ -1,5 +1,6 @@
 // iOS 16+ SwiftUI 常用基础值与修饰符兼容层（Color.resolve / Font.system / Scroll / Toolbar / PresentationDetent / lineLimit）
 // 编译参数：-module-name EncoreSwiftUI15 -Xfrontend -module-abi-name SwiftUI
+import Combine
 import CoreText
 import CoreTransferable
 import SwiftUI
@@ -690,7 +691,7 @@ public struct SpatialTapGesture: Gesture {
         self.coordinateSpace = coordinateSpace.coordinateSpace
     }
 
-    public var body: some Gesture {
+    public var body: _MapGesture<TapGesture, EncoreSwiftUI15::SpatialTapGesture.Value> {
         TapGesture(count: count).map { _ in EncoreSwiftUI15::SpatialTapGesture.Value(location: .zero) }
     }
 }
@@ -894,15 +895,15 @@ public struct AnyLayout: EncoreSwiftUI15::Layout {
 
     public init<L: EncoreSwiftUI15::Layout>(_ layout: L) {
         if let h = layout as? EncoreSwiftUI15::HStackLayout {
-            self._renderFn = { children in AnyView(HStack(alignment: h.alignment, spacing: h.spacing) { children }) }
+            self._renderFn = { children in AnyView(HStack(alignment: h.alignment, spacing: h.spacing) { ForEach(children) { $0 } }) }
         } else if let v = layout as? EncoreSwiftUI15::VStackLayout {
-            self._renderFn = { children in AnyView(VStack(alignment: v.alignment, spacing: v.spacing) { children }) }
+            self._renderFn = { children in AnyView(VStack(alignment: v.alignment, spacing: v.spacing) { ForEach(children) { $0 } }) }
         } else if let any = layout as? EncoreSwiftUI15::AnyLayout {
             self._renderFn = any._renderFn
         } else if L.layoutProperties.stackOrientation == .horizontal {
-            self._renderFn = { children in AnyView(HStack { children }) }
+            self._renderFn = { children in AnyView(HStack { ForEach(children) { $0 } }) }
         } else {
-            self._renderFn = { children in AnyView(VStack { children }) }
+            self._renderFn = { children in AnyView(VStack { ForEach(children) { $0 } }) }
         }
     }
 
@@ -924,15 +925,15 @@ public struct _LayoutRoot<L: EncoreSwiftUI15::Layout>: _VariadicView_UnaryViewRo
     @ViewBuilder
     public func body(children: _VariadicView.Children) -> some View {
         if let h = layout as? EncoreSwiftUI15::HStackLayout {
-            HStack(alignment: h.alignment, spacing: h.spacing) { children }
+            HStack(alignment: h.alignment, spacing: h.spacing) { ForEach(children) { $0 } }
         } else if let v = layout as? EncoreSwiftUI15::VStackLayout {
-            VStack(alignment: v.alignment, spacing: v.spacing) { children }
+            VStack(alignment: v.alignment, spacing: v.spacing) { ForEach(children) { $0 } }
         } else if let any = layout as? EncoreSwiftUI15::AnyLayout {
             any._renderFn(children)
         } else if L.layoutProperties.stackOrientation == .horizontal {
-            HStack { children }
+            HStack { ForEach(children) { $0 } }
         } else {
-            VStack { children }
+            VStack { ForEach(children) { $0 } }
         }
     }
 }
@@ -964,9 +965,9 @@ private protocol _EncoreHostingConfigProvider {
 
 private final class _EncoreHostingContentView: UIView, UIContentView {
     private var host: UIHostingController<AnyView>?
-    private var _config: UIContentConfiguration
+    private var _config: any UIContentConfiguration
 
-    var configuration: UIContentConfiguration {
+    var configuration: any UIContentConfiguration {
         get { _config }
         set {
             _config = newValue
@@ -976,7 +977,7 @@ private final class _EncoreHostingContentView: UIView, UIContentView {
         }
     }
 
-    init(configuration: UIContentConfiguration, view: AnyView) {
+    init(configuration: any UIContentConfiguration, view: AnyView) {
         self._config = configuration
         super.init(frame: .zero)
         applyView(view)
