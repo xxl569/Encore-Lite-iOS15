@@ -58,11 +58,19 @@ jobs:
         if: steps.cache-refs.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p /tmp/dsc15 /tmp/dsc18
+          mkdir -p /tmp/dmg15 /tmp/mnt15 /tmp/dsc18
           echo "=== Extracting iPhone 8 Plus iOS 15.6.1 (19G82) arm64 shared cache ==="
-          ipsw extract --dyld --dyld-arch arm64 --remote "$IOS15_IPSW" -o /tmp/dsc15
-          python3 tweak/ios15/reference.py 15.6 /tmp/dsc15
-          rm -rf /tmp/dsc15
+          if ! ipsw extract --dmg fs --remote "$IOS15_IPSW" -o /tmp/dmg15; then
+            curl -fsSL "$IOS15_IPSW" -o /tmp/ios15.ipsw
+            ipsw extract --dmg fs /tmp/ios15.ipsw -o /tmp/dmg15
+            rm -f /tmp/ios15.ipsw
+          fi
+          DMG15=$(find /tmp/dmg15 -name '*.dmg' -type f | head -n 1)
+          echo "Mounting $DMG15"
+          hdiutil attach -readonly -nobrowse -mountpoint /tmp/mnt15 "$DMG15"
+          python3 tweak/ios15/reference.py 15.6 /tmp/mnt15/System/Library/Caches/com.apple.dyld
+          hdiutil detach /tmp/mnt15 || true
+          rm -rf /tmp/dmg15 /tmp/mnt15
 
           echo "=== Extracting iOS 18.6.2 (22G100) arm64e shared cache ==="
           ipsw extract --dyld --dyld-arch arm64e --remote "$IOS18_IPSW" -o /tmp/dsc18
