@@ -182,3 +182,231 @@ extension View {
     public func scrollTargetLayout(isEnabled: Bool = true) -> some View { self }
     public func scrollPosition<T: Hashable>(id: Binding<T?>, anchor: UnitPoint? = nil) -> some View { self }
 }
+
+// MARK: - iOS 16.0 核心容器视图与图形兼容层（ViewThatFits / NavigationStack / LabeledContent / UnevenRoundedRectangle / AnyShape / Grid / ContentTransition / ButtonMenuStyle / UIHostingControllerSizingOptions）
+
+private struct _EncoreFirstFitRoot: _VariadicView_UnaryViewRoot {
+    func body(children: _VariadicView.Children) -> some View {
+        if let first = children.first {
+            first
+        }
+    }
+}
+
+public struct ViewThatFits<Content: View>: View {
+    @usableFromInline let axes: Axis.Set
+    @usableFromInline let content: Content
+
+    public init(in axes: Axis.Set = [.horizontal, .vertical], @ViewBuilder content: () -> Content) {
+        self.axes = axes
+        self.content = content()
+    }
+
+    public var body: some View {
+        _VariadicView.Tree(_EncoreFirstFitRoot()) { content }
+    }
+}
+
+public struct NavigationPath: Equatable {
+    private var items: [AnyHashable] = []
+
+    public init() {}
+    public var count: Int { items.count }
+    public var isEmpty: Bool { items.isEmpty }
+
+    public mutating func append<V: Hashable>(_ value: V) {
+        items.append(AnyHashable(value))
+    }
+
+    public mutating func removeLast(_ k: Int = 1) {
+        guard k > 0 else { return }
+        items.removeLast(Swift.min(k, items.count))
+    }
+
+    public static func == (lhs: EncoreSwiftUI15::NavigationPath, rhs: EncoreSwiftUI15::NavigationPath) -> Bool {
+        lhs.items == rhs.items
+    }
+}
+
+public struct NavigationStack<Data, Root: View>: View {
+    @usableFromInline let root: Root
+
+    public init(@ViewBuilder root: () -> Root) where Data == EncoreSwiftUI15::NavigationPath {
+        self.root = root()
+    }
+
+    public init(path: Binding<EncoreSwiftUI15::NavigationPath>, @ViewBuilder root: () -> Root) where Data == EncoreSwiftUI15::NavigationPath {
+        self.root = root()
+    }
+
+    public init(path: Binding<Data>, @ViewBuilder root: () -> Root) where Data: MutableCollection, Data: RandomAccessCollection, Data: RangeReplaceableCollection, Data.Element: Hashable {
+        self.root = root()
+    }
+
+    public var body: some View {
+        NavigationView { root }.navigationViewStyle(.stack)
+    }
+}
+
+public struct LabeledContent<Label, Content> {
+    @usableFromInline let label: Label
+    @usableFromInline let content: Content
+}
+
+extension EncoreSwiftUI15::LabeledContent: View where Label: View, Content: View {
+    public init(@ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
+        self.label = label()
+        self.content = content()
+    }
+
+    public var body: some View {
+        HStack {
+            label
+            Spacer()
+            content
+        }
+    }
+}
+
+extension EncoreSwiftUI15::LabeledContent where Label == Text, Content: View {
+    public init<S: StringProtocol>(_ title: S, @ViewBuilder content: () -> Content) {
+        self.label = Text(title)
+        self.content = content()
+    }
+}
+
+extension EncoreSwiftUI15::LabeledContent where Label == Text, Content == Text {
+    public init<S1: StringProtocol, S2: StringProtocol>(_ title: S1, value: S2) {
+        self.label = Text(title)
+        self.content = Text(value)
+    }
+}
+
+public struct UnevenRoundedRectangle: InsettableShape {
+    public var topLeading: CGFloat
+    public var bottomLeading: CGFloat
+    public var bottomTrailing: CGFloat
+    public var topTrailing: CGFloat
+    public var style: RoundedCornerStyle
+
+    public struct _Inset: InsettableShape {
+        public var base: EncoreSwiftUI15::UnevenRoundedRectangle
+        public var amount: CGFloat
+
+        public func inset(by more: CGFloat) -> EncoreSwiftUI15::UnevenRoundedRectangle._Inset {
+            EncoreSwiftUI15::UnevenRoundedRectangle._Inset(base: base, amount: amount + more)
+        }
+
+        public func path(in rect: CGRect) -> Path {
+            base.path(in: rect.insetBy(dx: amount, dy: amount))
+        }
+    }
+
+    public init(
+        topLeadingRadius: CGFloat = 0,
+        bottomLeadingRadius: CGFloat = 0,
+        bottomTrailingRadius: CGFloat = 0,
+        topTrailingRadius: CGFloat = 0,
+        style: RoundedCornerStyle = .continuous
+    ) {
+        self.topLeading = topLeadingRadius
+        self.bottomLeading = bottomLeadingRadius
+        self.bottomTrailing = bottomTrailingRadius
+        self.topTrailing = topTrailingRadius
+        self.style = style
+    }
+
+    public func inset(by amount: CGFloat) -> EncoreSwiftUI15::UnevenRoundedRectangle._Inset {
+        EncoreSwiftUI15::UnevenRoundedRectangle._Inset(base: self, amount: amount)
+    }
+
+    public func path(in rect: CGRect) -> Path {
+        let maxR = Swift.min(rect.width, rect.height) / 2
+        let tl = Swift.min(Swift.max(0, topLeading), maxR)
+        let tr = Swift.min(Swift.max(0, topTrailing), maxR)
+        let br = Swift.min(Swift.max(0, bottomTrailing), maxR)
+        let bl = Swift.min(Swift.max(0, bottomLeading), maxR)
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX + tl, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - tr, y: rect.minY))
+        if tr > 0 { p.addArc(center: CGPoint(x: rect.maxX - tr, y: rect.minY + tr), radius: tr, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false) }
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - br))
+        if br > 0 { p.addArc(center: CGPoint(x: rect.maxX - br, y: rect.maxY - br), radius: br, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false) }
+        p.addLine(to: CGPoint(x: rect.minX + bl, y: rect.maxY))
+        if bl > 0 { p.addArc(center: CGPoint(x: rect.minX + bl, y: rect.maxY - bl), radius: bl, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false) }
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + tl))
+        if tl > 0 { p.addArc(center: CGPoint(x: rect.minX + tl, y: rect.minY + tl), radius: tl, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false) }
+        p.closeSubpath()
+        return p
+    }
+}
+
+public struct AnyShape: Shape {
+    private let _path: (CGRect) -> Path
+
+    public init<S: Shape>(_ shape: S) {
+        self._path = { shape.path(in: $0) }
+    }
+
+    public func path(in rect: CGRect) -> Path {
+        _path(rect)
+    }
+}
+
+private struct _EncoreTintKey: EnvironmentKey {
+    static let defaultValue: AnyShapeStyle? = nil
+}
+
+extension EnvironmentValues {
+    public var tint: AnyShapeStyle? {
+        get { self[_EncoreTintKey.self] }
+        set { self[_EncoreTintKey.self] = newValue }
+    }
+}
+
+public struct Grid<Content: View>: View {
+    @usableFromInline let content: Content
+
+    public init(alignment: Alignment = .center, horizontalSpacing: CGFloat? = nil, verticalSpacing: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    public var body: some View {
+        VStack { content }
+    }
+}
+
+public struct GridRow<Content: View>: View {
+    @usableFromInline let content: Content
+
+    public init(alignment: VerticalAlignment? = nil, @ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    public var body: some View {
+        HStack { content }
+    }
+}
+
+public struct ContentTransition: Equatable, Sendable {
+    @usableFromInline let kind: Int
+    @usableFromInline init(_ kind: Int) { self.kind = kind }
+    public static var identity: EncoreSwiftUI15::ContentTransition { .init(0) }
+    public static var opacity: EncoreSwiftUI15::ContentTransition { .init(1) }
+    public static var interpolate: EncoreSwiftUI15::ContentTransition { .init(2) }
+    public static func numericText(countsDown: Bool = false) -> EncoreSwiftUI15::ContentTransition { .init(countsDown ? 4 : 3) }
+}
+
+public struct ButtonMenuStyle: MenuStyle {
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View {
+        Menu(configuration)
+    }
+}
+
+public struct UIHostingControllerSizingOptions: OptionSet, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let intrinsicContentSize = EncoreSwiftUI15::UIHostingControllerSizingOptions(rawValue: 1 << 0)
+    public static let preferredContentSize = EncoreSwiftUI15::UIHostingControllerSizingOptions(rawValue: 1 << 1)
+}
