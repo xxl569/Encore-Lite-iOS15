@@ -125,6 +125,8 @@ MODULES = [
     ('EncoreArraySpec15', ['../tweak/ios15/compat/ArraySpec15.swift'], 'Swift', []),
     ('EncoreOS15', ['../tweak/ios15/compat/OSLock15.swift'], 'os', []),
     ('EncoreFoundation15', ['../tweak/ios15/compat/Foundation15.swift'], 'Foundation', []),
+    ('EncoreLocale15', ['../tweak/ios15/compat/Locale15.swift'], 'Foundation', []),
+    ('EncoreSwiftUI15', ['../tweak/ios15/compat/SwiftUI15.swift'], 'SwiftUI', []),
     ('EncoreStringProcessing15', ['../tweak/ios15/compat/StringProcessing15.swift'], '_StringProcessing', []),
     ('EncoreStreamCompat', ['baseline/streamcompat/stream.swift'], None, []),
     ('Dispatch@attrs', ['baseline/dshim/attrs.swift'], 'Dispatch', ['-I', str(SHIMS / 'baseline/dshim')]),
@@ -1229,6 +1231,7 @@ def main():
             or s.startswith(('_$s11Observation', '_$s9SwiftData', '_$s18_SwiftData_SwiftUI', '_$s2os21OSAllocatedUnfairLock', '_$ss8Duration', '_$ss5Clock', '_$ss15ContinuousClock', '_$ss15SuspendingClock', '_$ss15InstantProtocol'))
             or provided[s] in (
                 'EncoreArraySpec15', 'EncoreClock15', 'EncoreOS15', 'EncoreFoundation15',
+                'EncoreLocale15', 'EncoreSwiftUI15',
                 'EncoreStringProcessing15', 'EncoreActivityKit15', 'EncoreTraits15',
                 'EncoreStreamCompat', 'Dispatch@attrs', 'EncoreDispatchInit', 'EncoreDispatchShim',
                 'EncoreUnitCurve', 'EncoreLazyState', 'EncoreTransitions', 'EncoreBindable', 'EncoreSwiftUIExt',

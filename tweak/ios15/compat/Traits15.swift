@@ -605,12 +605,29 @@ extension UIWindowScene {
 }
 
 extension UIPresentationController {
+    public var traitOverrides: UITraitOverrides {
+        get { UITraitOverrides(storage: _encGetOrCreateStorage(for: self)) }
+        set { _encSetStorage(newValue.storage, for: self) }
+    }
+
     @_silgen_name("$sSo24UIPresentationControllerC5UIKitE23registerForTraitChanges_7handlerSo25UITraitChangeRegistration_pSayAC0I10Definition_pXpG_yx_So0I10CollectionCtctSo0I11EnvironmentRzlF")
     public func registerTraits<T: UITraitEnvironment>(_ traits: [UITrait], handler: @escaping (T, UITraitCollection) -> Void) -> NSObject {
         observeNativeTraits(self, traits, handler)
     }
     @_silgen_name("$sSo24UIPresentationControllerC5UIKitE25unregisterForTraitChangesyySo25UITraitChangeRegistration_pF")
     public func unregisterTraits(_ token: NSObject) { encoreStopObservingTraits(token) }
+}
+
+extension UIApplication {
+    public class var openNotificationSettingsURLString: String {
+        UIApplication.openSettingsURLString
+    }
+}
+
+extension UIBarButtonItemGroup {
+    public static func fixedGroup(representativeItem: UIBarButtonItem? = nil, items: [UIBarButtonItem]) -> UIBarButtonItemGroup {
+        UIBarButtonItemGroup(barButtonItems: items, representativeItem: representativeItem)
+    }
 }
 
 // iOS 16 has the operators, but the conformance came with iOS 17. The name keeps this one apart from the system's operator.
