@@ -1,9 +1,39 @@
 // iOS 16+ Swift 标准库核心计时与时钟类型（Duration / Clock / ContinuousClock / SuspendingClock）
 // 编译参数：-module-name EncoreClock15 -Xfrontend -module-abi-name Swift
+// ABI 精确对齐 Apple Swift 5.7+ 标准库：
+// - Duration 为 @frozen 16 字节结构体（_low: UInt64, _high: Int64，128-bit 有符号阿秒补码，经 x0/x1 寄存器直传直返）
+// - ContinuousClock / SuspendingClock 及其 Instant 为 resilient 结构体（按间接地址传递）
 import Darwin
 
-private let kAttosecondsPerSecond: Int64 = 1_000_000_000_000_000_000
-private let kAttosecondsPerNanosecond: Int64 = 1_000_000_000
+private let kAttosecondsPerSecondU: UInt64 = 1_000_000_000_000_000_000
+private let kAttosecondsPerSecondI: Int64 = 1_000_000_000_000_000_000
+private let kAttosecondsPerNanosecondU: UInt64 = 1_000_000_000
+
+@inline(__always)
+private func add128(_ aLow: UInt64, _ aHigh: Int64, _ bLow: UInt64, _ bHigh: Int64) -> (UInt64, Int64) {
+    let (low, carry) = aLow.addingReportingOverflow(bLow)
+    let high = aHigh &+ bHigh &+ (carry ? 1 : 0)
+    return (low, high)
+}
+
+@inline(__always)
+private func sub128(_ aLow: UInt64, _ aHigh: Int64, _ bLow: UInt64, _ bHigh: Int64) -> (UInt64, Int64) {
+    let (low, borrow) = aLow.subtractingReportingOverflow(bLow)
+    let high = aHigh &- bHigh &- (borrow ? 1 : 0)
+    return (low, high)
+}
+
+@inline(__always)
+private func negate128(_ low: UInt64, _ high: Int64) -> (UInt64, Int64) {
+    let (nLow, borrow) = UInt64(0).subtractingReportingOverflow(low)
+    let nHigh = Int64(0) &- high &- (borrow ? 1 : 0)
+    return (nLow, nHigh)
+}
+
+@inline(__always)
+private func signedTo128(_ v: Int64) -> (UInt64, Int64) {
+    (UInt64(bitPattern: v), v < 0 ? -1 : 0)
+}
 
 public protocol DurationProtocol: Comparable, AdditiveArithmetic, Sendable {
     static func / (lhs: Self, rhs: Int) -> Self
@@ -27,34 +57,62 @@ public protocol Clock<Duration>: Sendable {
     func sleep(until deadline: Instant, tolerance: Duration?) async throws
 }
 
-public struct Duration: EncoreClock15::DurationProtocol, Hashable, Codable, Sendable {
-    public var _seconds: Int64
-    public var _attoseconds: Int64
+@frozen
+public struct Duration: EncoreClock15::DurationProtocol, Hashable, Codable, CustomStringConvertible, Sendable {
+    public var _low: UInt64
+    public var _high: Int64
 
-    public var components: (seconds: Int64, attoseconds: Int64) {
-        (_seconds, _attoseconds)
+    @inlinable
+    public init(_high: Int64, low: UInt64) {
+        self._low = low
+        self._high = _high
     }
 
     public init(secondsComponent: Int64, attosecondsComponent: Int64) {
-        var s = secondsComponent
-        var a = attosecondsComponent
-        if a >= kAttosecondsPerSecond || a <= -kAttosecondsPerSecond {
-            s &+= a / kAttosecondsPerSecond
-            a = a % kAttosecondsPerSecond
+        let prod = secondsComponent.multipliedFullWidth(by: kAttosecondsPerSecondI)
+        let (aLow, aHigh) = signedTo128(attosecondsComponent)
+        let (low, high) = add128(prod.low, prod.high, aLow, aHigh)
+        self._low = low
+        self._high = high
+    }
+
+    public var components: (seconds: Int64, attoseconds: Int64) {
+        let negative = _high < 0
+        let absLow: UInt64
+        let absHigh: UInt64
+        if negative {
+            let (nLow, nHigh) = negate128(_low, _high)
+            absLow = nLow
+            absHigh = UInt64(bitPattern: nHigh)
+        } else {
+            absLow = _low
+            absHigh = UInt64(bitPattern: _high)
         }
-        if s > 0 && a < 0 {
-            s &-= 1
-            a &+= kAttosecondsPerSecond
-        } else if s < 0 && a > 0 {
-            s &+= 1
-            a &-= kAttosecondsPerSecond
+        let rHi = absHigh % kAttosecondsPerSecondU
+        let qHi = absHigh / kAttosecondsPerSecondU
+        let (qLo, rem) = kAttosecondsPerSecondU.dividingFullWidth((high: rHi, low: absLow))
+        if qHi != 0 {
+            return negative ? (Int64.min, 0) : (Int64.max, 0)
         }
-        self._seconds = s
-        self._attoseconds = a
+        if negative {
+            if qLo >= UInt64(Int64.max) {
+                return (Int64.min, -Int64(rem))
+            }
+            return (-Int64(qLo), -Int64(rem))
+        } else {
+            let sec = qLo > UInt64(Int64.max) ? Int64.max : Int64(qLo)
+            return (sec, Int64(rem))
+        }
+    }
+
+    public var description: String {
+        let c = components
+        let frac = Double(c.attoseconds) / Double(kAttosecondsPerSecondU)
+        return "\(Double(c.seconds) + frac) seconds"
     }
 
     public static var zero: EncoreClock15::Duration {
-        EncoreClock15::Duration(secondsComponent: 0, attosecondsComponent: 0)
+        EncoreClock15::Duration(_high: 0, low: 0)
     }
 
     public static func seconds<T: BinaryInteger>(_ seconds: T) -> EncoreClock15::Duration {
@@ -65,7 +123,7 @@ public struct Duration: EncoreClock15::DurationProtocol, Hashable, Codable, Send
         if !seconds.isFinite { return .zero }
         let whole = Int64(seconds)
         let frac = seconds - Double(whole)
-        let atto = Int64(frac * Double(kAttosecondsPerSecond))
+        let atto = Int64(frac * Double(kAttosecondsPerSecondU))
         return EncoreClock15::Duration(secondsComponent: whole, attosecondsComponent: atto)
     }
 
@@ -89,34 +147,40 @@ public struct Duration: EncoreClock15::DurationProtocol, Hashable, Codable, Send
 
     public static func nanoseconds<T: BinaryInteger>(_ nanoseconds: T) -> EncoreClock15::Duration {
         let v = Int64(clamping: nanoseconds)
-        return EncoreClock15::Duration(secondsComponent: v / 1_000_000_000, attosecondsComponent: (v % 1_000_000_000) * kAttosecondsPerNanosecond)
+        return EncoreClock15::Duration(secondsComponent: v / 1_000_000_000, attosecondsComponent: (v % 1_000_000_000) * Int64(kAttosecondsPerNanosecondU))
     }
 
     public static func == (lhs: EncoreClock15::Duration, rhs: EncoreClock15::Duration) -> Bool {
-        lhs._seconds == rhs._seconds && lhs._attoseconds == rhs._attoseconds
+        lhs._high == rhs._high && lhs._low == rhs._low
     }
 
     public static func < (lhs: EncoreClock15::Duration, rhs: EncoreClock15::Duration) -> Bool {
-        if lhs._seconds != rhs._seconds { return lhs._seconds < rhs._seconds }
-        return lhs._attoseconds < rhs._attoseconds
+        if lhs._high != rhs._high { return lhs._high < rhs._high }
+        return lhs._low < rhs._low
     }
 
     public func hash(into hasher: inout Hasher) {
-        hasher.combine(_seconds)
-        hasher.combine(_attoseconds)
+        hasher.combine(_low)
+        hasher.combine(_high)
     }
 
     public static func + (lhs: EncoreClock15::Duration, rhs: EncoreClock15::Duration) -> EncoreClock15::Duration {
-        EncoreClock15::Duration(secondsComponent: lhs._seconds &+ rhs._seconds, attosecondsComponent: lhs._attoseconds &+ rhs._attoseconds)
+        let (low, high) = add128(lhs._low, lhs._high, rhs._low, rhs._high)
+        return EncoreClock15::Duration(_high: high, low: low)
     }
 
     public static func - (lhs: EncoreClock15::Duration, rhs: EncoreClock15::Duration) -> EncoreClock15::Duration {
-        EncoreClock15::Duration(secondsComponent: lhs._seconds &- rhs._seconds, attosecondsComponent: lhs._attoseconds &- rhs._attoseconds)
+        let (low, high) = sub128(lhs._low, lhs._high, rhs._low, rhs._high)
+        return EncoreClock15::Duration(_high: high, low: low)
+    }
+
+    private var asSecondsDouble: Double {
+        let c = components
+        return Double(c.seconds) + Double(c.attoseconds) / Double(kAttosecondsPerSecondU)
     }
 
     public static func / (lhs: EncoreClock15::Duration, rhs: Double) -> EncoreClock15::Duration {
-        let total = Double(lhs._seconds) + Double(lhs._attoseconds) / Double(kAttosecondsPerSecond)
-        return seconds(total / rhs)
+        seconds(lhs.asSecondsDouble / rhs)
     }
 
     public static func /= (lhs: inout EncoreClock15::Duration, rhs: Double) {
@@ -131,15 +195,20 @@ public struct Duration: EncoreClock15::DurationProtocol, Hashable, Codable, Send
         lhs = lhs / rhs
     }
 
+    public static func / <T: BinaryInteger>(lhs: EncoreClock15::Duration, rhs: T) -> EncoreClock15::Duration {
+        lhs / Double(Int64(clamping: rhs))
+    }
+
+    public static func /= <T: BinaryInteger>(lhs: inout EncoreClock15::Duration, rhs: T) {
+        lhs = lhs / rhs
+    }
+
     public static func / (lhs: EncoreClock15::Duration, rhs: EncoreClock15::Duration) -> Double {
-        let a = Double(lhs._seconds) + Double(lhs._attoseconds) / Double(kAttosecondsPerSecond)
-        let b = Double(rhs._seconds) + Double(rhs._attoseconds) / Double(kAttosecondsPerSecond)
-        return a / b
+        lhs.asSecondsDouble / rhs.asSecondsDouble
     }
 
     public static func * (lhs: EncoreClock15::Duration, rhs: Double) -> EncoreClock15::Duration {
-        let total = Double(lhs._seconds) + Double(lhs._attoseconds) / Double(kAttosecondsPerSecond)
-        return seconds(total * rhs)
+        seconds(lhs.asSecondsDouble * rhs)
     }
 
     public static func *= (lhs: inout EncoreClock15::Duration, rhs: Double) {
@@ -154,11 +223,21 @@ public struct Duration: EncoreClock15::DurationProtocol, Hashable, Codable, Send
         lhs = lhs * rhs
     }
 
+    public static func * <T: BinaryInteger>(lhs: EncoreClock15::Duration, rhs: T) -> EncoreClock15::Duration {
+        lhs * Double(Int64(clamping: rhs))
+    }
+
+    public static func *= <T: BinaryInteger>(lhs: inout EncoreClock15::Duration, rhs: T) {
+        lhs = lhs * rhs
+    }
+
     fileprivate var nanosecondsUInt64: UInt64 {
-        if _seconds < 0 || (_seconds == 0 && _attoseconds <= 0) { return 0 }
-        let secNs = UInt64(_seconds).multipliedReportingOverflow(by: 1_000_000_000)
+        if _high < 0 || (_high == 0 && _low == 0) { return 0 }
+        let c = components
+        if c.seconds < 0 || (c.seconds == 0 && c.attoseconds <= 0) { return 0 }
+        let secNs = UInt64(c.seconds).multipliedReportingOverflow(by: 1_000_000_000)
         if secNs.overflow { return UInt64.max }
-        let remNs = UInt64(max(0, _attoseconds)) / UInt64(kAttosecondsPerNanosecond)
+        let remNs = UInt64(max(0, c.attoseconds)) / kAttosecondsPerNanosecondU
         let sum = secNs.partialValue.addingReportingOverflow(remNs)
         return sum.overflow ? UInt64.max : sum.partialValue
     }
@@ -188,15 +267,19 @@ public struct ContinuousClock: EncoreClock15::Clock, Sendable {
 
     public init() {}
 
+    public static var now: EncoreClock15::ContinuousClock.Instant {
+        EncoreClock15::ContinuousClock().now
+    }
+
     public var now: EncoreClock15::ContinuousClock.Instant {
         let ns = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
         let s = Int64(ns / 1_000_000_000)
-        let a = Int64(ns % 1_000_000_000) * kAttosecondsPerNanosecond
+        let a = Int64(ns % 1_000_000_000) * Int64(kAttosecondsPerNanosecondU)
         return EncoreClock15::ContinuousClock.Instant(_value: EncoreClock15::Duration(secondsComponent: s, attosecondsComponent: a))
     }
 
     public var minimumResolution: EncoreClock15::Duration {
-        EncoreClock15::Duration(secondsComponent: 0, attosecondsComponent: kAttosecondsPerNanosecond)
+        EncoreClock15::Duration(secondsComponent: 0, attosecondsComponent: Int64(kAttosecondsPerNanosecondU))
     }
 
     public func sleep(until deadline: EncoreClock15::ContinuousClock.Instant, tolerance: EncoreClock15::Duration? = nil) async throws {
@@ -230,15 +313,19 @@ public struct SuspendingClock: EncoreClock15::Clock, Sendable {
 
     public init() {}
 
+    public static var now: EncoreClock15::SuspendingClock.Instant {
+        EncoreClock15::SuspendingClock().now
+    }
+
     public var now: EncoreClock15::SuspendingClock.Instant {
         let ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let s = Int64(ns / 1_000_000_000)
-        let a = Int64(ns % 1_000_000_000) * kAttosecondsPerNanosecond
+        let a = Int64(ns % 1_000_000_000) * Int64(kAttosecondsPerNanosecondU)
         return EncoreClock15::SuspendingClock.Instant(_value: EncoreClock15::Duration(secondsComponent: s, attosecondsComponent: a))
     }
 
     public var minimumResolution: EncoreClock15::Duration {
-        EncoreClock15::Duration(secondsComponent: 0, attosecondsComponent: kAttosecondsPerNanosecond)
+        EncoreClock15::Duration(secondsComponent: 0, attosecondsComponent: Int64(kAttosecondsPerNanosecondU))
     }
 
     public func sleep(until deadline: EncoreClock15::SuspendingClock.Instant, tolerance: EncoreClock15::Duration? = nil) async throws {

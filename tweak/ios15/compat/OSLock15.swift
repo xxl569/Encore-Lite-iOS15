@@ -2,14 +2,16 @@
 // 编译参数：-module-name EncoreOS15 -Xfrontend -module-abi-name os
 import Darwin
 
+@frozen
 public struct OSAllocatedUnfairLock<State>: @unchecked Sendable {
-    private final class Storage {
-        var lock = os_unfair_lock()
-        var state: State
-        init(_ state: State) { self.state = state }
+    @usableFromInline
+    internal final class Storage {
+        @usableFromInline var lock = os_unfair_lock()
+        @usableFromInline var state: State
+        @usableFromInline init(_ state: State) { self.state = state }
     }
 
-    private let _storage: Storage
+    @usableFromInline internal let _storage: Storage
 
     public init(initialState: State) {
         _storage = Storage(initialState)
