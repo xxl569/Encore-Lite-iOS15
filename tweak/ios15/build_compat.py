@@ -121,6 +121,10 @@ MODULES = [
     ('EncoreSpan', ['../tweak/ios17/compat/Span26.swift'], 'Swift', ['-enable-experimental-feature', 'LifetimeDependence']),
     ('EncoreStoreKit26', ['../tweak/ios17/compat/StoreKit26.swift'], 'StoreKit', []),
     ('EncoreSmall26', ['../tweak/ios17/compat/Small26.swift'], None, []),
+    ('EncoreClock15', ['../tweak/ios15/compat/Clock15.swift'], 'Swift', []),
+    ('EncoreArraySpec15', ['../tweak/ios15/compat/ArraySpec15.swift'], 'Swift', []),
+    ('EncoreOS15', ['../tweak/ios15/compat/OSLock15.swift'], 'os', []),
+    ('EncoreFoundation15', ['../tweak/ios15/compat/Foundation15.swift'], 'Foundation', []),
 ]
 
 DEDUPED = {}
@@ -214,7 +218,8 @@ CSOURCES = [
     'missing/small/ToolPicker.m', 'mobile/AsyncIteratorThunk.s', 'mobile/AsyncIteratorThunkSize.c',
     '../tweak/ios17/compat/AssociatedWitness17.c', 'mobile/NewerConstants.m', 'mobile/NewerFunctions.m',
     'mobile/MissingFunctions.c', 'mobile/MissingFunctionThunks.s', 'mobile/MissingData.c', 'mobile/MissingClasses.m',
-    'missing/frameworks/Smaller.c', 'missing/runtime/Descriptors.s', 'runtime/compat.c',
+    'missing/frameworks/Smaller.c', 'missing/runtime/Descriptors.s', 'missing/runtime/SmallEntries.s', 'runtime/compat.c',
+    '../tweak/ios15/compat/ObjcRetainRelease15.s',
     'missing/uikit/UIKitClasses.m', 'missing/uikit/ServiceClasses.m', 'missing/uikit/AVClasses.m',
     'mobile/HealthTypes.m', 'missing/frameworks/VisionBridge.m', 'missing/runtime/ExecutorWitness.c',
     'mobile/OSVersion.m', 'mobile/UIKitSelectors.m', 'mobile/AppSelectorGaps.m',
@@ -234,6 +239,16 @@ FORCED = [
     '__ZNSt3__122__libcpp_verbose_abortEPKcz',
     '__ZNSt3__18to_charsEPcS0_dNS_12chars_formatEi',
     '_swift_task_currentPriority',
+    '_objc_claimAutoreleasedReturnValue',
+    *(f'_objc_{fn}_x{reg}' for fn in ('retain', 'release')
+      for reg in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28)),
+    '_HKQuantityTypeIdentifierRunningGroundContactTime',
+    '_HKQuantityTypeIdentifierRunningPower',
+    '_HKQuantityTypeIdentifierRunningSpeed',
+    '_HKQuantityTypeIdentifierRunningStrideLength',
+    '_HKQuantityTypeIdentifierRunningVerticalOscillation',
+    '_HKQuantityTypeIdentifierUnderwaterDepth',
+    '_HKQuantityTypeIdentifierWaterTemperature',
 ]
 FORCED += [l.split()[0] for l in (SHIMS / 'mobile/forced.txt').read_text().splitlines() if l.startswith('_$s7SwiftUI3TabV')]
 
@@ -1012,10 +1027,14 @@ def main():
     print('witness tables filled at load', len(tables))
 
     alias.update(REPLACED)
-    # 导出 Observation、SwiftData 以及一切 iOS 15 缺少且 SDK/wanted/18.6 存在的符号
+    # 导出 Observation、SwiftData、iOS 15 专属核心运行时补丁以及一切 iOS 15 缺少且 SDK/wanted/18.6 存在的符号
     have = sorted(
         s for s in provided
-        if (s in wanted or s in sdk or s in exists18 or s.startswith(('_$s11Observation', '_$s9SwiftData', '_$s18_SwiftData_SwiftUI')))
+        if (
+            s in wanted or s in sdk or s in exists18
+            or s.startswith(('_$s11Observation', '_$s9SwiftData', '_$s18_SwiftData_SwiftUI', '_$s2os21OSAllocatedUnfairLock', '_$ss8Duration', '_$ss5Clock', '_$ss15ContinuousClock', '_$ss15SuspendingClock', '_$ss15InstantProtocol'))
+            or provided[s] in ('EncoreArraySpec15', 'EncoreClock15', 'EncoreOS15', 'EncoreFoundation15', 'missing/runtime/SmallEntries.s')
+        )
         and s not in have15
     )
     idle = {g[0] for g in SALVAGED} - {provided[s] for s in have}

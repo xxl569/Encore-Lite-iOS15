@@ -3,8 +3,10 @@
 #include "log.h"
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <signal.h>
 #include <stddef.h>
@@ -80,14 +82,43 @@ static int decrypt_program(const char *src, const char *dst, const char *part, v
 
     fsignatures_t signature = { .fs_file_start = 0, .fs_blob_start = (void *)(uintptr_t)p.signature, .fs_blob_size = p.signature_size };
     if (fcntl(in, F_ADDFILESIGS_RETURN, &signature) == -1) { *error = errno; return FAIL_SIGNATURE; }
-    char *plain = mmap(NULL, p.cryptsize, PROT_READ | PROT_EXEC, MAP_PRIVATE, in, p.cryptoff);
-    if (plain == MAP_FAILED) {
+    const char *plain = NULL;
+    char *mapped = mmap(NULL, p.cryptsize, PROT_READ | PROT_EXEC, MAP_PRIVATE, in, p.cryptoff);
+    if (mapped == MAP_FAILED) {
         // Refused on some phones with RootHide (issue 9). The kernel wants the pages executable, but not from the start.
         *error = errno;
-        plain = mmap(NULL, p.cryptsize, PROT_READ, MAP_PRIVATE, in, p.cryptoff);
-        if (plain == MAP_FAILED || mprotect(plain, p.cryptsize, PROT_READ | PROT_EXEC) != 0) return FAIL_MAP;
+        mapped = mmap(NULL, p.cryptsize, PROT_READ, MAP_PRIVATE, in, p.cryptoff);
+        if (mapped == MAP_FAILED) return FAIL_MAP;
+        // iOS 15.6.1 RootHide 下 mprotect(PROT_EXEC) 可能返回 EPERM，不直接退出，继续尝试 mremap_encrypted
+        if (mprotect(mapped, p.cryptsize, PROT_READ | PROT_EXEC) != 0) *error = errno;
     }
-    if (mremap_encrypted(plain, p.cryptsize, p.cryptid, (uint32_t)p.header.cputype, (uint32_t)p.header.cpusubtype) != 0) { *error = errno; return FAIL_REMAP; }
+    if (mremap_encrypted(mapped, p.cryptsize, p.cryptid, (uint32_t)p.header.cputype, (uint32_t)p.header.cpusubtype) == 0) {
+        plain = mapped;
+    } else {
+        *error = errno;
+        munmap(mapped, p.cryptsize);
+        // 兜底：对独立动态库（如 Frameworks/*.framework）在隔离 fork 子进程中通过 dlopen 由内核合法映射解密
+        if (p.header.filetype == MH_DYLIB) {
+            void *h = dlopen(src, RTLD_LAZY | RTLD_LOCAL);
+            if (h) {
+                char real_src[4096];
+                const char *want = realpath(src, real_src) ? real_src : src;
+                const uint32_t cnt = _dyld_image_count();
+                for (uint32_t i = cnt; i > 0; i--) {
+                    const char *name = _dyld_get_image_name(i - 1);
+                    if (!name) continue;
+                    char real_img[4096];
+                    const char *got = realpath(name, real_img) ? real_img : name;
+                    if (strcmp(got, want) == 0) {
+                        const struct mach_header_64 *hdr = (const struct mach_header_64 *)_dyld_get_image_header(i - 1);
+                        if (hdr && hdr->magic == MH_MAGIC_64) plain = (const char *)hdr + p.cryptoff;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!plain) return FAIL_REMAP;
+    }
 
     char *buffer = malloc(CHUNK);
     int out = open(part, O_CREAT | O_TRUNC | O_WRONLY, 0755);

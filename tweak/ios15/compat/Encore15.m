@@ -9,6 +9,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// iOS 16+ HealthKit 新增跑步与潜水指标标识符常量（避免高版本 App 强链接崩溃）
+__attribute__((visibility("default"), used)) NSString *const HKQuantityTypeIdentifierRunningGroundContactTime = @"HKQuantityTypeIdentifierRunningGroundContactTime";
+__attribute__((visibility("default"), used)) NSString *const HKQuantityTypeIdentifierRunningPower = @"HKQuantityTypeIdentifierRunningPower";
+__attribute__((visibility("default"), used)) NSString *const HKQuantityTypeIdentifierRunningSpeed = @"HKQuantityTypeIdentifierRunningSpeed";
+__attribute__((visibility("default"), used)) NSString *const HKQuantityTypeIdentifierRunningStrideLength = @"HKQuantityTypeIdentifierRunningStrideLength";
+__attribute__((visibility("default"), used)) NSString *const HKQuantityTypeIdentifierRunningVerticalOscillation = @"HKQuantityTypeIdentifierRunningVerticalOscillation";
+__attribute__((visibility("default"), used)) NSString *const HKQuantityTypeIdentifierUnderwaterDepth = @"HKQuantityTypeIdentifierUnderwaterDepth";
+__attribute__((visibility("default"), used)) NSString *const HKQuantityTypeIdentifierWaterTemperature = @"HKQuantityTypeIdentifierWaterTemperature";
+
 // iOS 16+ libswift_Concurrency.dylib 新增的 swift_task_currentPriority 在 iOS 15.6.1 缺失。
 // Darwin qos_class_t 枚举值与 Swift JobPriority / TaskPriority 数值一致（0x21/0x19/0x15/0x11/0x09）。
 __attribute__((visibility("default"), used))
