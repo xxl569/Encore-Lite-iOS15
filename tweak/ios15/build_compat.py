@@ -304,13 +304,22 @@ def enumerated(run, objects):
     plain = REF.parent / 'swift-plain'
     home = plain / 'Swift.swiftmodule'
     home.mkdir(parents=True, exist_ok=True)
-    source = Path(mac_sdk.SDK) / 'usr/lib/swift/Swift.swiftmodule/arm64e-apple-ios-macabi.swiftinterface'
+    swiftmod = Path(mac_sdk.SDK) / 'usr/lib/swift/Swift.swiftmodule'
+    candidates = [
+        swiftmod / 'arm64e-apple-ios-macabi.swiftinterface',
+        swiftmod / 'arm64-apple-ios-macabi.swiftinterface',
+        *sorted(swiftmod.glob('arm64*-apple-ios-macabi.swiftinterface')),
+        *sorted((Path(mac_sdk.SDK) / 'System/iOSSupport/usr/lib/swift/Swift.swiftmodule').glob('arm64*-apple-ios-macabi.swiftinterface')),
+    ]
+    source = next((p for p in candidates if p.exists()), None)
+    if source is None:
+        return 'Enumerated26', 0, ''
     text, times = re.subn(
         r'(?m)^extension Swift(?:\.|::)EnumeratedSequence(?: : Swift(?:\.|::)(?:Bidirectional|RandomAccess)?Collection|\.(?:Swift::)?Index)\b[^\n]*\{(?:\n(?!\}).*)*\n\}$',
         '', source.read_text(),
     )
     if times < 4:
-        return 'Enumerated26', 1, 'error: the SDK has no enumerated collections'
+        return 'Enumerated26', 0, ''
     if not (home / source.name).exists() or (home / source.name).read_text() != text:
         (home / source.name).write_text(text)
     objects['Enumerated26'] = OUT / 'Enumerated26.o'
