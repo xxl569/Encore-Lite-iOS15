@@ -139,7 +139,14 @@ private func makePeriod(_ unit: Product.SubscriptionPeriod.Unit, _ value: Int) -
     try! period("P\\(value)" + (unit == .day ? "D" : unit == .week ? "W" : unit == .month ? "M" : "Y"))
 }''',
     )],
-    'missing/swiftui/Scrolling.swift': [(r'(?m)^@_silgen_name\("\$s7SwiftUI14ScrollGeometryV13contentOffset(?:.*\n)+?\}\n', '')],
+    'missing/swiftui/Scrolling.swift': [
+        (r'(?m)^@_silgen_name\("\$s7SwiftUI14ScrollGeometryV13contentOffset(?:.*\n)+?\}\n', ''),
+        (r'(?m)^@_silgen_name\("encore_scroll_behavior"\)\n@MainActor private func scrollBehavior\([^\n]+\n',
+         '@MainActor private func scrollBehavior(_ content: AnyView, _ paging: Bool, _ snap: Int, _ custom: Any?) -> AnyView { content }\n'),
+    ],
+    'missing/swiftui/Conformances.swift': [
+        (r'(?m)^extension Never: @retroactive ShapeStyle \{\}\n', ''),
+    ],
 }
 
 
@@ -194,7 +201,7 @@ CSOURCES = [
     'mobile/SymbolTransforms.m', 'mobile/ImageAsset.m', 'mobile/NewerInitializers.m',
     'mobile/ExecutorCheck.c', 'mobile/HookNotice.c', 'mobile/JailbreakHiding.m',
     'mobile/SceneIdentifier.m', 'mobile/DataSourceInvalidation.m', 'mobile/WeakReferences.c',
-    'modern/runtime/Availability.c',
+    'mobile/CustomStyle.c', 'mobile/Screen.m', 'mobile/WidgetMargins.c', 'subviews/Traits.c',
     '../tweak/ios15/compat/Encore15.m',
     '../tweak/ios17/compat/System26.m',
     'mobile/TaskLocalValues.c', 'mobile/BNNSGraph.c', 'mobile/MetalVersions.m',
@@ -329,11 +336,11 @@ def swift_runtime_extras(run, objects):
         return name, code, error
     objects['PackNames17'] = pn_out
 
-    # 2b. TypeNameDecoder.o
+    # 2b. TypeNameDecoder.o（需定义 encore_resolve_type_name=encore_decode_type_name）
     dec_parts = []
     for src in (proto / 'lookup.cpp', proto / 'conformances.cpp'):
         part = OUT / ('rt_%s.part' % src.stem)
-        name, code, error = run('TypeDecoder/' + src.stem, [*cxx, src, '-o', part])
+        name, code, error = run('TypeDecoder/' + src.stem, [*cxx, '-Dencore_resolve_type_name=encore_decode_type_name', src, '-o', part])
         if code:
             return name, code, error
         dec_parts.append(part)
@@ -900,7 +907,20 @@ def main():
         'CoreImage AVFAudio'
     ).split()
     linked = [mac_sdk.as_ios(objects[n], OUT / ('ios_' + objects[n].name)) for n in sorted(use)]
-    _, code_v, err_v = run('Version', ['clang', '-target', f'arm64-apple-ios{MIN_IOS}', '-c', SHIMS / 'subviews/Version.s', '-o', OUT / 'Version.o'])
+    # 仅保留 Catalyst -> iOS 版本判断转发，剔除指向未改名 EncoreViews.Section 的旧别名
+    version_s = OUT / 'Version15.s'
+    version_s.write_text(
+        '.text\n.p2align 2\n'
+        '.globl _$ss33_stdlib_isVariantOSVersionAtLeastyBi1_Bw_BwBwtF\n'
+        '_$ss33_stdlib_isVariantOSVersionAtLeastyBi1_Bw_BwBwtF:\n'
+        '    b _$ss26_stdlib_isOSVersionAtLeastyBi1_Bw_BwBwtF\n'
+        '.globl _$ss042_stdlib_isOSVersionAtLeastOrVariantVersiondE0yBi1_Bw_BwBwBwBwBwtF\n'
+        '.p2align 2\n'
+        '_$ss042_stdlib_isOSVersionAtLeastOrVariantVersiondE0yBi1_Bw_BwBwBwBwBwtF:\n'
+        '    mov w0, w3\n    mov w1, w4\n    mov w2, w5\n'
+        '    b _$ss26_stdlib_isOSVersionAtLeastyBi1_Bw_BwBwtF\n'
+    )
+    _, code_v, err_v = run('Version', ['clang', '-target', f'arm64-apple-ios{MIN_IOS}', '-c', version_s, '-o', OUT / 'Version.o'])
     if code_v:
         sys.exit(err_v)
 

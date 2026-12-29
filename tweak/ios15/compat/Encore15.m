@@ -4,6 +4,33 @@
 #import <UIKit/UIKit.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+// ObservationRegistrar 可选变更通知弱桩（iOS 15 精简路径安全空操作）
+__attribute__((weak, visibility("hidden"))) void encore_observation_changed(void) {}
+__attribute__((weak, visibility("hidden"))) void encore_quote_changed(void) {}
+__attribute__((weak, visibility("hidden"))) void encore_row_actions_changed(bool show) { (void)show; }
+
+// swift-perception 的 iOS 17 可用性检查转发，避免混入 iOS 27 Section 依赖
+typedef struct { uint32_t platform, version; } encore15_build_version;
+extern bool _availability_version_check(uint32_t count, encore15_build_version versions[]);
+__attribute__((visibility("default"), used))
+bool encore_observation_check(uint32_t count, encore15_build_version versions[]) {
+    static uint32_t minOS = 0;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *s = NSBundle.mainBundle.infoDictionary[@"MinimumOSVersion"];
+        NSArray<NSString *> *parts = [s isKindOfClass:NSString.class] ? [s componentsSeparatedByString:@"."] : nil;
+        uint32_t maj = parts.count > 0 ? (uint32_t)parts[0].intValue : 0;
+        uint32_t mn = parts.count > 1 ? (uint32_t)parts[1].intValue : 0;
+        minOS = (maj << 16) | ((mn & 0xff) << 8);
+    });
+    for (uint32_t i = 0; i < count; i++) {
+        if (versions[i].platform == 2 && (versions[i].version >> 16) == 17 && versions[i].version <= minOS) return true;
+    }
+    return _availability_version_check(count, versions);
+}
 
 static void encore15_add_instance(Class cls, SEL sel, id block, const char *types) {
     if (!cls || class_getInstanceMethod(cls, sel)) return;
