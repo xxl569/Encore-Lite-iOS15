@@ -225,7 +225,7 @@ CSOURCES = [
     'mobile/HealthTypes.m', 'missing/frameworks/VisionBridge.m', 'missing/runtime/ExecutorWitness.c',
     'mobile/OSVersion.m', 'mobile/UIKitSelectors.m', 'mobile/AppSelectorGaps.m',
     'older16/Immortal.c', 'older16/RetainRelease.s',
-    '../tweak/ios17/compat/WebCallback.m', 'missing/uikit/Traits.m',
+    '../tweak/ios17/compat/WebCallback.m', 'missing/uikit/Traits.m', 'mobile/TraitObserver.m',
     '../tweak/ios17/compat/SearchTab17.m', '../tweak/ios17/compat/Resolvers17.s',
     '../tweak/ios17/compat/StaticArrays17.c', '../tweak/ios17/compat/Descriptors17.s',
     '../tweak/ios17/compat/Finance17.c',
