@@ -1125,6 +1125,10 @@ def main():
         ours + 'Ma': theirs + 'Ma',
         ours + 'Mn': theirs + 'Mn',
         ours + 'AA0dE0AAMc': theirs + 'yx_qd__qd_0_qd_0_Qp_QPGAA0cD0AAMc',
+        '_$s7SwiftUI4ViewPAAE22encoreScrollTransition_4axis10transitionQrAA0eF13ConfigurationV_AA4AxisOSgqd__AA17EmptyVisualEffectV_AA0eF5PhaseOtctAA0lM0Rd__lFQOMQ':
+            '_$s7SwiftUI4ViewPAAE16scrollTransition_4axis10transitionQrAA06ScrollE13ConfigurationV_AA4AxisOSgqd__AA17EmptyVisualEffectV_AA0hE5PhaseOtYbctAA0lM0Rd__lFQOMQ',
+        '_$s7SwiftUI4ViewPAAE22encoreScrollTransition10topLeading14bottomTrailing4axis10transitionQrAA0eF13ConfigurationV_AjA4AxisOSgqd__AA17EmptyVisualEffectV_AA0eF5PhaseOtctAA0pQ0Rd__lFQOMQ':
+            '_$s7SwiftUI4ViewPAAE16scrollTransition10topLeading14bottomTrailing4axis10transitionQrAA06ScrollE13ConfigurationV_AjA4AxisOSgqd__AA17EmptyVisualEffectV_AA0lE5PhaseOtYbctAA0pQ0Rd__lFQOMQ',
     })
     opaque, mapped = {}, {}
     for s in (s for _, ss, _, _ in MODULES + SALVAGED for s in ss):
