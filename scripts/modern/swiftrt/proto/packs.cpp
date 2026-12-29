@@ -23,6 +23,7 @@
 #include "swift/ABI/Metadata.h"
 #include "swift/Runtime/Metadata.h"
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
@@ -583,6 +584,13 @@ SWIFT_CC(swift) MetadataResponse hookedGetGenericMetadata(MetadataRequest reques
               encoreFormatAddr(__builtin_return_address(0), cl, sizeof(cl));
               dprintf(fd, "GEN_NULLARG type=%s nkey=%u nparams=%u null_i=%u a0=%s a1=%s caller=%s\n",
                       tname ? tname : "?", nkey, nparams, i, a0, a1, cl);
+              void *bt[12] = {};
+              int nbt = backtrace(bt, 12);
+              for (int k = 1; k < nbt; k++) {
+                char fl[160] = "?";
+                encoreFormatAddr(bt[k], fl, sizeof(fl));
+                dprintf(fd, "  BT#%d %s\n", k, fl);
+              }
               close(fd);
             }
           }
