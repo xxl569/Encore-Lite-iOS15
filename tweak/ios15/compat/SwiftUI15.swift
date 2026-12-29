@@ -228,26 +228,6 @@ public struct NavigationPath: Equatable {
     }
 }
 
-public struct NavigationStack<Data, Root: View>: View {
-    @usableFromInline let root: Root
-
-    public init(@ViewBuilder root: () -> Root) where Data == EncoreSwiftUI15::NavigationPath {
-        self.root = root()
-    }
-
-    public init(path: Binding<EncoreSwiftUI15::NavigationPath>, @ViewBuilder root: () -> Root) where Data == EncoreSwiftUI15::NavigationPath {
-        self.root = root()
-    }
-
-    public init(path: Binding<Data>, @ViewBuilder root: () -> Root) where Data: MutableCollection, Data: RandomAccessCollection, Data: RangeReplaceableCollection, Data.Element: Hashable {
-        self.root = root()
-    }
-
-    public var body: some View {
-        NavigationView { root }.navigationViewStyle(.stack)
-    }
-}
-
 public struct LabeledContent<Label, Content> {
     @usableFromInline let label: Label
     @usableFromInline let content: Content
