@@ -33,8 +33,11 @@ jobs:
           xcrun --show-sdk-version
           xcrun swiftc --version
           python3 --version
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install ldid || HOMEBREW_NO_AUTO_UPDATE=1 brew install ProcursusTeam/tap/ldid
-          python3 -c "import numpy" 2>/dev/null || python3 -m pip install --break-system-packages numpy
+          ARCH=$(uname -m)
+          LDID_URL="https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${ARCH}"
+          sudo mkdir -p /usr/local/bin
+          sudo curl -fsSL "$LDID_URL" -o /usr/local/bin/ldid
+          sudo chmod 755 /usr/local/bin/ldid
           which ldid
 
       - name: Restore Swift 6.4.2 sources cache
@@ -72,6 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           which ipsw >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install ipsw
+          python3 -c "import numpy" 2>/dev/null || python3 -m pip install --break-system-packages numpy
           mkdir -p /tmp/dmg15 /tmp/mnt15 /tmp/dsc18
           echo "=== Extracting iPhone 8 Plus iOS 15.6.1 (19G82) arm64 shared cache ==="
           if ! ipsw extract --dmg fs --remote "$IOS15_IPSW" -o /tmp/dmg15; then
