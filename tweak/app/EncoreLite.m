@@ -952,12 +952,18 @@ static NSComparisonResult compareVersions(NSString *one, NSString *two) {
         SEL reload = NSSelectorFromString(@"reloadFromServerWithCompletionBlock:"), get = NSSelectorFromString(@"getUpdatesWithCompletionBlock:");
         _loading = YES; _error = nil; [self changed];
         if (!store || ![store respondsToSelector:reload] || ![store respondsToSelector:get]) { [self end:run apps:nil error:EL(@"newer.missing")]; return; }
-        // iOS 15/16 中 reloadFromServerWithCompletionBlock: 首个回调参数为 BOOL，绝不能用 ARC 的 id 接收（否则释放 0x1 直接 SIGSEGV）
-        ((void (*)(id, SEL, id))objc_msgSend)(store, reload, ^(BOOL reloaded, NSError *reloadError) {
-            (void)reloaded; (void)reloadError;
-            ((void (*)(id, SEL, id))objc_msgSend)(store, get, ^(NSArray *updates, NSError *error) {
-                if ([updates isKindOfClass:NSArray.class]) [self lookUp:updates run:run];
-                else [self end:run apps:nil error:error.localizedDescription ?: EL(@"newer.silent")];
+        // iOS 15 AppStoreDaemon 中 getUpdatesWithCompletionBlock: 为单参 void (^)(NSArray *updates)，
+        // 不传第 2 个 NSError* 参数；若用双参 ARC block 会对垃圾寄存器 x2 (如 0x8) 执行 objc_retain 致 SIGSEGV。
+        // reloadFromServerWithCompletionBlock: 同样以非对象标量接首参、不触碰第 2 参，彻底杜绝跨版本 ABI 崩溃。
+        ((void (*)(id, SEL, id))objc_msgSend)(store, reload, ^(uintptr_t ignored) {
+            (void)ignored;
+            ((void (*)(id, SEL, id))objc_msgSend)(store, get, ^(NSArray *updates) {
+                @try {
+                    if ([updates isKindOfClass:NSArray.class]) [self lookUp:updates run:run];
+                    else [self end:run apps:nil error:EL(@"newer.silent")];
+                } @catch (NSException *ex) {
+                    [self end:run apps:nil error:ex.reason ?: EL(@"newer.silent")];
+                }
             });
         });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self end:run apps:nil error:EL(@"newer.silent")]; });
