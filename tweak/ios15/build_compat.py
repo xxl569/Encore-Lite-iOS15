@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -461,6 +462,174 @@ def build_companion_dylibs(run, have15):
     return code
 
 
+def find_unsafe_witness_tables(dylib_path: Path, have15: set[str]) -> dict[str, list[str]]:
+    """扫描最终 dylib 中 encore_fill_listed_tables 的非泛型 witness table，
+    追踪其 accessor(0) 与 SingletonMetadataInitialization (*Mr) 的 3 层调用图，
+    找出在 iOS 15.6.1 上会调用缺失 weak import（NULL 跳转致 SIGSEGV）的危险表。"""
+    b = dylib_path.read_bytes()
+    if len(b) < 32 or struct.unpack_from('<I', b, 0)[0] != 0xFEEDFACF:
+        return {}
+    off = 32
+    dylibs = []
+    symtab = dysymtab = stubs_sec = got_sec = func_starts_cmd = None
+    for _ in range(struct.unpack_from('<I', b, 16)[0]):
+        cmd, sz = struct.unpack_from('<II', b, off)
+        if cmd in (0xC, 0x80000018, 0x8000001F, 0x80000023):
+            so = struct.unpack_from('<I', b, off + 8)[0]
+            dylibs.append(b[off + so:off + sz].split(b'\x00', 1)[0].decode())
+        elif cmd == 0x2:
+            symtab = struct.unpack_from('<IIII', b, off + 8)
+        elif cmd == 0xB:
+            dysymtab = struct.unpack_from('<18I', b, off + 8)
+        elif cmd == 0x26:
+            func_starts_cmd = struct.unpack_from('<II', b, off + 8)
+        elif cmd == 0x19:
+            nsects = struct.unpack_from('<I', b, off + 64)[0]
+            for s in range(nsects):
+                so = off + 72 + s * 80
+                sn = b[so:so + 16].split(b'\x00', 1)[0].decode()
+                addr, size, foff, _align, _reloff, _nreloc, _flags, res1, res2 = struct.unpack_from('<QQIIIIIII', b, so + 32)
+                if sn == '__stubs':
+                    stubs_sec = (addr, size, foff, res1, res2)
+                elif sn == '__got':
+                    got_sec = (addr, size, foff, res1)
+        off += sz
+    if not (symtab and dysymtab and stubs_sec and got_sec and func_starts_cmd):
+        return {}
+
+    symoff, nsyms, stroff, _strsize = symtab
+    ind_off = dysymtab[12]
+
+    def sym_info(idx):
+        n_strx, _n_type, _n_sect, n_desc, _n_value = struct.unpack_from('<IBBHQ', b, symoff + idx * 16)
+        end = b.index(b'\x00', stroff + n_strx)
+        name = b[stroff + n_strx:end].decode('utf-8', 'replace')
+        ord_ = (n_desc >> 8) & 0xFF
+        lib = dylibs[ord_ - 1] if 0 < ord_ <= len(dylibs) else ''
+        return name, bool(n_desc & 0x40), lib
+
+    got_map = {}
+    for i in range(got_sec[1] // 8):
+        sidx, = struct.unpack_from('<I', b, ind_off + (got_sec[3] + i) * 4)
+        if sidx < nsyms:
+            got_map[got_sec[0] + i * 8] = sym_info(sidx)
+
+    stub_map = {}
+    for i in range(stubs_sec[1] // stubs_sec[4]):
+        sidx, = struct.unpack_from('<I', b, ind_off + (stubs_sec[3] + i) * 4)
+        if sidx < nsyms:
+            stub_map[stubs_sec[0] + i * stubs_sec[4]] = sym_info(sidx)
+
+    addr2sym = {}
+    fn_start = None
+    for i in range(nsyms):
+        n_strx, n_type, _n_sect, _n_desc, n_value = struct.unpack_from('<IBBHQ', b, symoff + i * 16)
+        if n_value and (n_type & 0x0E) == 0x0E:
+            end = b.index(b'\x00', stroff + n_strx)
+            name = b[stroff + n_strx:end].decode('utf-8', 'replace')
+            addr2sym.setdefault(n_value, []).append(name)
+            if name == '_encore_fill_listed_tables':
+                fn_start = n_value
+    if fn_start is None:
+        return {}
+
+    func_starts = []
+    p, end_p, addr = func_starts_cmd[0], func_starts_cmd[0] + func_starts_cmd[1], 0
+    while p < end_p:
+        v = sh = 0
+        while p < end_p:
+            byte = b[p]
+            p += 1
+            v |= (byte & 0x7F) << sh
+            sh += 7
+            if not (byte & 0x80):
+                break
+        if v == 0:
+            break
+        addr += v
+        func_starts.append(addr)
+    text_ends = {s: (func_starts[i + 1] if i + 1 < len(func_starts) else stubs_sec[0]) for i, s in enumerate(func_starts)}
+    if fn_start not in text_ends:
+        return {}
+
+    def relptr(at_addr):
+        rel, = struct.unpack_from('<i', b, at_addr)
+        return (at_addr + rel) if rel else 0
+
+    def scan_bfs(entries, max_depth=3):
+        visited = set()
+        queue = [(a, 0) for a in entries if a]
+        ext_refs = set()
+        while queue:
+            fn, depth = queue.pop()
+            if fn in visited or fn >= stubs_sec[0] or fn not in text_ends:
+                continue
+            visited.add(fn)
+            adrp = {}
+            for pc in range(fn, text_ends[fn], 4):
+                insn, = struct.unpack_from('<I', b, pc)
+                if (insn & 0x9F000000) == 0x90000000:
+                    rd = insn & 31
+                    imm = (((insn >> 5) & 0x7FFFF) << 2) | ((insn >> 29) & 3)
+                    if imm & (1 << 20):
+                        imm -= (1 << 21)
+                    adrp[rd] = (pc & ~0xFFF) + (imm << 12)
+                elif (insn & 0xFFC00000) == 0xF9400000:
+                    rn = (insn >> 5) & 31
+                    ea = adrp.get(rn, 0) + ((insn >> 10) & 0xFFF) * 8
+                    if ea in got_map:
+                        ext_refs.add(got_map[ea])
+                elif (insn & 0xFC000000) in (0x94000000, 0x14000000):
+                    imm = insn & 0x03FFFFFF
+                    if imm & 0x02000000:
+                        imm -= 0x04000000
+                    tgt = pc + imm * 4
+                    if tgt in stub_map:
+                        ext_refs.add(stub_map[tgt])
+                    elif depth < max_depth and tgt in text_ends and tgt not in visited:
+                        queue.append((tgt, depth + 1))
+        return ext_refs
+
+    unsafe = {}
+    adrp = {}
+    cur_x0 = cur_x1 = None
+    for pc in range(fn_start, text_ends[fn_start], 4):
+        insn, = struct.unpack_from('<I', b, pc)
+        if (insn & 0x9F000000) == 0x90000000:
+            rd = insn & 31
+            imm = (((insn >> 5) & 0x7FFFF) << 2) | ((insn >> 29) & 3)
+            if imm & (1 << 20):
+                imm -= (1 << 21)
+            adrp[rd] = (pc & ~0xFFF) + (imm << 12)
+        elif (insn & 0xFF800000) == 0x91000000:
+            rd, rn = insn & 31, (insn >> 5) & 31
+            ea = adrp.get(rn, 0) + ((insn >> 10) & 0xFFF)
+            if rd == 0:
+                cur_x0 = ea
+            elif rd == 1:
+                cur_x1 = ea
+        elif (insn & 0xFC000000) == 0x94000000:
+            if cur_x1 not in addr2sym or cur_x0 not in addr2sym:
+                continue
+            wp = addr2sym[cur_x0][0]
+            _proto_rel, type_rel, _wt_rel, flags = struct.unpack_from('<iiiI', b, cur_x1)
+            kind = (flags >> 3) & 7
+            if kind == 0 and type_rel:
+                taddr = cur_x1 + 4 + type_rel
+                tflags, = struct.unpack_from('<I', b, taddr)
+                if not (tflags & 0x80):
+                    tkind = tflags & 0x1F
+                    meta_init = (tflags >> 16) & 0x3
+                    entries = [relptr(taddr + 12)]
+                    if meta_init == 1 and tkind in (17, 18):
+                        entries.append(relptr(taddr + 28 + 8))
+                    refs = scan_bfs(entries)
+                    missing = sorted(f'{s} [{lib}]' for s, w, lib in refs if w and s not in have15)
+                    if missing:
+                        unsafe[wp] = missing
+    return unsafe
+
+
 def verify_outputs(have15: set[str]) -> int:
     """硬核门禁：校验全部 8 个产物的 minOS==15.0、非 weak 依赖库与非 weak 外部符号均真实存在于 iOS 15.6.1。"""
     cache_images = set((REF / 'tbds/_cache_images.txt').read_text().splitlines())
@@ -520,6 +689,15 @@ def verify_outputs(have15: set[str]) -> int:
             for sym, lib in missing_syms[:30]:
                 print(f'   {sym} (from {lib})')
             failed += 1
+        elif name == 'EncoreApps15.dylib':
+            unsafe_wt = find_unsafe_witness_tables(path, have15)
+            if unsafe_wt:
+                print(f'GATE FAIL: {name} has {len(unsafe_wt)} unsafe constructor witness tables calling absent weak imports:')
+                for wp, miss in sorted(unsafe_wt.items()):
+                    print(f'   {wp} -> {", ".join(miss)}')
+                failed += 1
+            else:
+                print(f'GATE PASS: {name} (iOS 15.0, 0 absent non-weak imports, 0 unsafe ctor witness tables)')
         else:
             print(f'GATE PASS: {name} (iOS 15.0, 0 absent non-weak imports)')
     return 1 if failed else 0
@@ -904,6 +1082,42 @@ def main():
     )
     _, code, error = run('link', link)
     print('linked' if not code else 'LINK FAILED\n' + error[-6000:], len(exports_final), 'names from', len(use), 'sources')
+    # 启动构造函数安全巡检：剔除 encore_fill_listed_tables 中会调用 iOS 15 缺失 weak import 的表并重链，防止 dlopen 时跳 0x0 崩溃
+    if not code and tables:
+        unsafe_wt = find_unsafe_witness_tables(OUT / 'EncoreApps15.dylib', have15)
+        if unsafe_wt:
+            print(f'filtering {len(unsafe_wt)} unsafe constructor witness tables for iOS 15.6.1:')
+            for wp, miss in sorted(unsafe_wt.items()):
+                print(f'  SKIP {wp} -> {", ".join(miss)}')
+            tables = [s for s in tables if s not in unsafe_wt]
+            exports_final = [s for s in exports_final if s not in unsafe_wt]
+            exports_set = set(exports_final)
+            (OUT / 'exports').write_text('\n'.join(exports_final) + '\n')
+            (OUT / 'aliases').write_text(''.join(
+                f'{a} {b}\n' for b, a in sorted(clean_aliases.items())
+                if b in exports_set
+            ))
+            if tables:
+                (OUT / 'tables.c').write_text('#define ENCORE_TABLES(X) %s\n#include "%s"\n' % (
+                    ' '.join(f'X(t{i}, "{n}", "{n[:-2]}Mc")' for i, n in enumerate(tables)),
+                    SHIMS / 'missing/swiftui/WitnessTableList.c',
+                ))
+                _, c_t2, err_t2 = run('tables-safe', CLANG + ['-c', OUT / 'tables.c', '-o', OUT / 'tables.o'])
+                if c_t2:
+                    sys.exit(err_t2)
+                objects['tables'] = OUT / 'tables.o'
+            else:
+                objects.pop('tables', None)
+                use.discard('tables')
+            linked = [mac_sdk.as_ios(objects[n], OUT / ('ios_' + objects[n].name)) for n in sorted(use)]
+            link = mac_sdk.link_library(
+                OUT / 'EncoreApps15.dylib', [*linked, OUT / 'Version.o'],
+                '/usr/lib/EncoreApps16.dylib', MIN_IOS,
+                REF / 'tbds', REF.parent / '18.6/tbds', frameworks,
+                ['-exported_symbols_list', OUT / 'exports', '-alias_list', OUT / 'aliases'],
+            )
+            _, code, error = run('relink-safe', link)
+            print('relinked safe' if not code else 'RELINK FAILED\n' + error[-6000:], len(exports_final), 'names,', len(tables), 'witness tables')
     if not code:
         real = set(defined_names(OUT / 'EncoreApps15.dylib'))
         hidden = [n for n in exports_final if n not in real]

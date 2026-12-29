@@ -28,7 +28,9 @@ static void fill(void **table, const int32_t *conformance) {
     if (!type || ((uint32_t)type[0] & 0x80)) return;            // absent, or generic: it has no table of its own
     Response (*accessor)(uintptr_t) __attribute__((swiftcall)) = (void *)relative(type + 3);
     if (!accessor) return;
-    const void *const *found = swift_getWitnessTable(conformance, accessor(0).metadata, 0);
+    const void *meta = accessor(0).metadata;
+    if (!meta) return;
+    const void *const *found = swift_getWitnessTable(conformance, meta, 0);
     uint32_t count = protocol[4] + 1;                           // NumRequirements, after the table's own descriptor
     if (found && count <= WORDS) memcpy(table, found, count * sizeof(void *));
 }
