@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -80,7 +81,15 @@ MetadataResponse swift_getAssociatedTypeWitness(size_t request, void *table,
     if (!res.value) {
         static int logged = 0;
         if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 64) {
-            int fd = open("/private/var/tmp/encore_nullgen.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+            char lpath[512];
+            const char *td = getenv("TMPDIR");
+            int fd = -1;
+            if (td && td[0]) {
+                size_t n = strlen(td);
+                snprintf(lpath, sizeof(lpath), "%s%sencore_nullgen.log", td, td[n - 1] == '/' ? "" : "/");
+                fd = open(lpath, O_WRONLY | O_CREAT | O_APPEND, 0666);
+            }
+            if (fd < 0) fd = open("/private/var/tmp/encore_nullgen.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
             if (fd >= 0) {
                 Dl_info ci = {0};
                 const void *ret = __builtin_return_address(0);

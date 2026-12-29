@@ -546,6 +546,18 @@ MetadataResponse instantiate(MetadataRequest request, const void *const *argumen
   return MetadataResponse{metadata, MetadataState::Complete};
 }
 
+static int encoreOpenDiagLog(void) {
+  char path[512];
+  const char *td = getenv("TMPDIR");
+  if (td && td[0]) {
+    size_t n = strlen(td);
+    snprintf(path, sizeof(path), "%s%sencore_nullgen.log", td, td[n - 1] == '/' ? "" : "/");
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd >= 0) return fd;
+  }
+  return open("/private/var/tmp/encore_nullgen.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+}
+
 static const char *encoreRelTarget(const void *field) {
   int32_t v = 0;
   memcpy(&v, field, sizeof(v));
@@ -562,7 +574,7 @@ static void encoreDescName(const void *desc, char *buf, size_t len) {
   else snprintf(buf, len, "?");
 }
 
-static void encoreArgName(const void *arg, bool isType, char *buf, size_t len) {
+static void encoreArgNameDepth(const void *arg, bool isType, int depth, char *buf, size_t len) {
   if (!arg) { snprintf(buf, len, "NULL"); return; }
   if (!isType || (uintptr_t)arg < 0x10000) { snprintf(buf, len, "0x%lx", (unsigned long)(uintptr_t)arg); return; }
   auto *m = reinterpret_cast<const Metadata *>(arg);
@@ -570,7 +582,26 @@ static void encoreArgName(const void *arg, bool isType, char *buf, size_t len) {
   if (kind == MetadataKind::Struct || kind == MetadataKind::Enum ||
       kind == MetadataKind::Optional || kind == MetadataKind::Class) {
     if (const auto *d = m->getTypeContextDescriptor()) {
-      encoreDescName(d, buf, len);
+      char base[96] = "?";
+      encoreDescName(d, base, sizeof(base));
+      if (depth > 0) {
+        if (const auto *gc = d->getGenericContext()) {
+          unsigned np = gc->getGenericContextHeader().NumParams;
+          auto *gargs = reinterpret_cast<const void *const *>(m->getGenericArgs());
+          if (gargs && np > 0 && np <= 8) {
+            char g0[64] = "-", g1[64] = "-";
+            encoreArgNameDepth(gargs[0], true, depth - 1, g0, sizeof(g0));
+            if (np > 1) {
+              encoreArgNameDepth(gargs[1], true, depth - 1, g1, sizeof(g1));
+              snprintf(buf, len, "%s<%s, %s>", base, g0, g1);
+            } else {
+              snprintf(buf, len, "%s<%s>", base, g0);
+            }
+            return;
+          }
+        }
+      }
+      snprintf(buf, len, "%s", base);
       return;
     }
   }
@@ -581,14 +612,14 @@ static void encoreLogNullGeneric(const char *tag, const TypeContextDescriptor *d
                                  const void *const *arguments, unsigned nkey, unsigned nparams,
                                  const void *caller) {
   static int logged = 0;
-  if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) >= 64) return;
-  int fd = open("/private/var/tmp/encore_nullgen.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+  if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) >= 128) return;
+  int fd = encoreOpenDiagLog();
   if (fd < 0) return;
-  char tname[160] = "?", a0[96] = "-", a1[96] = "-", a2[96] = "-";
+  char tname[160] = "?", a0[160] = "-", a1[160] = "-", a2[96] = "-";
   encoreDescName(desc, tname, sizeof(tname));
-  if (arguments && nkey > 0) encoreArgName(arguments[0], 0 < nparams, a0, sizeof(a0));
-  if (arguments && nkey > 1) encoreArgName(arguments[1], 1 < nparams, a1, sizeof(a1));
-  if (arguments && nkey > 2) encoreArgName(arguments[2], 2 < nparams, a2, sizeof(a2));
+  if (arguments && nkey > 0) encoreArgNameDepth(arguments[0], 0 < nparams, 2, a0, sizeof(a0));
+  if (arguments && nkey > 1) encoreArgNameDepth(arguments[1], 1 < nparams, 2, a1, sizeof(a1));
+  if (arguments && nkey > 2) encoreArgNameDepth(arguments[2], 2 < nparams, 0, a2, sizeof(a2));
   Dl_info info = {};
   const char *img = "?";
   unsigned long off = 0;
@@ -611,14 +642,22 @@ SWIFT_CC(swift) MetadataResponse hookedGetGenericMetadata(MetadataRequest reques
     nkey = hdr.NumKeyArguments;
     nparams = hdr.NumParams;
   }
+  const char *rawName = encoreRelTarget((const char *)description + 8);
+  bool isTree = rawName && strcmp(rawName, "Tree") == 0;
+  bool hasNull = false;
   if (arguments && nkey > 0) {
     unsigned check = nkey < 16 ? nkey : 16;
     for (unsigned i = 0; i < check; i++) {
       if (arguments[i] == nullptr) {
-        encoreLogNullGeneric("NULLARG", description, arguments, nkey, nparams, __builtin_return_address(0));
+        hasNull = true;
         break;
       }
     }
+  }
+  if (hasNull) {
+    encoreLogNullGeneric("NULLARG", description, arguments, nkey, nparams, __builtin_return_address(0));
+  } else if (isTree) {
+    encoreLogNullGeneric("TREE", description, arguments, nkey, nparams, __builtin_return_address(0));
   }
   MetadataResponse res = needsOwnInstantiation(description)
                              ? instantiate(request, arguments, description)
