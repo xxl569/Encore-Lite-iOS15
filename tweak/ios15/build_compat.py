@@ -166,6 +166,9 @@ private func makePeriod(_ unit: Product.SubscriptionPeriod.Unit, _ value: Int) -
     'missing/swiftui/Conformances.swift': [
         (r'(?m)^extension Never: @retroactive ShapeStyle \{\}\n', ''),
     ],
+    'missing/swiftui/Modifiers.swift': [
+        (r'(?s)extension Layout \{\r?\n.*?EmptyView\._makeView\(view: root\[\\\.encoreNothing\], inputs: inputs\)\r?\n    \}\r?\n\}\r?\n', ''),
+    ],
     'baseline/transitions/tr.swift': [
         (r'self = \.push\(from: t\.edge\)', 'self = .move(edge: t.edge)'),
     ],
