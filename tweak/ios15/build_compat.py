@@ -721,6 +721,121 @@ def verify_outputs(have15: set[str]) -> int:
     return 1 if failed else 0
 
 
+def generate_newer_selectors_15(out_path: Path):
+    """生成 iOS 15 专属 NewerSelectors15.inc：覆盖 iOS 16.0 ~ 18.x 所有框架新增 ObjC selector（严格 ASCII 排序供 bsearch）。"""
+    avail_re = re.compile(r'(?:API_AVAILABLE|NS_AVAILABLE_IOS|API_DEPRECATED(?:_WITH_REPLACEMENT)?|PK_API_AVAILABLE|WK_API_AVAILABLE)\s*\(.*?\bios\s*\(\s*(\d+)(?:\.(\d+))?')
+    level_re = re.compile(r'\b(?:NS|CF|API|UI)_\w*AVAILABLE_IOS\((\d+)[_.](\d+)\)')
+    macro_re = re.compile(r'\b(?:[A-Z][A-Z0-9_]{3,}|__\w+__|__attribute__)\s*(\()?')
+    valid_sel = re.compile(r'^[A-Za-z_][A-Za-z0-9_:]*$')
+    skip_prefix = ('init', '__', 'dealloc', 'copy', 'mutableCopy', 'retain', 'release', 'autorelease')
+
+    def get_ver(text):
+        m = avail_re.search(text) or level_re.search(text)
+        return (int(m[1]), int(m[2] or 0)) if m else None
+
+    def strip_attrs(text):
+        out, i = [], 0
+        while True:
+            m = macro_re.search(text, i)
+            if not m:
+                return ''.join(out) + text[i:]
+            out.append(text[i:m.start()])
+            i = m.end()
+            if m[1]:
+                depth = 1
+                while i < len(text) and depth:
+                    depth += {'(': 1, ')': -1}.get(text[i], 0)
+                    i += 1
+
+    def scan_header(header: Path):
+        raw = header.read_text(errors='replace')
+        if 'ios(1' not in raw and '_IOS(1' not in raw:
+            return
+        text = re.sub(r'/\*.*?\*/', ' ', raw, flags=re.S)
+        text = re.sub(r'//[^\n]*', '', text)
+        for block in re.finditer(r'(?P<before>[^;}]{0,600}?)@(?:interface|protocol)\s+(?P<head>[^\n{;]*)(?P<body>.*?)@end', text, re.S):
+            category = '(' in block['head'].split('<')[0]
+            whole = get_ver(block['before'].split('@end')[-1] + ' ' + block['head']) if category else None
+            for item in re.finditer(r'(?:^|[;\n])\s*((?:[-+]\s*\(|@property).*?);', block['body'], re.S):
+                decl = item[1]
+                v = get_ver(decl) or whole
+                if not (v and (16, 0) <= v < (19, 0)):
+                    continue
+                plain = ' '.join(strip_attrs(decl).split())
+                if plain.startswith('@property'):
+                    m = re.match(r'@property\s*(?:\(([^)]*)\))?\s*(.*)$', plain)
+                    if not m:
+                        continue
+                    options, rest = m[1] or '', m[2]
+                    blk = re.search(r'\(\s*\^\s*(?:_?\w+\s+)*(\w+)\s*\)', rest)
+                    name = blk[1] if blk else (re.findall(r'(\w+)\s*$', rest) or [None])[0]
+                    if not name:
+                        continue
+                    getter = re.search(r'getter\s*=\s*(\w+)', options)
+                    yield getter[1] if getter else name
+                    if 'readonly' not in options:
+                        setter = re.search(r'setter\s*=\s*([\w:]+)', options)
+                        yield setter[1] if setter else 'set%s%s:' % (name[0].upper(), name[1:])
+                elif '(' in plain:
+                    rest = plain[plain.index('('):]
+                    depth = i = 0
+                    while i < len(rest):
+                        depth += {'(': 1, ')': -1}.get(rest[i], 0)
+                        i += 1
+                        if not depth:
+                            break
+                    rest = rest[i:]
+                    flat, depth = '', 0
+                    for ch in rest:
+                        if ch == '(':
+                            depth += 1
+                        if not depth:
+                            flat += ch
+                        if ch == ')':
+                            depth -= 1
+                    parts = re.findall(r'(\w+)?\s*:', flat)
+                    if parts:
+                        yield ''.join((p or '') + ':' for p in parts)
+                    else:
+                        m = re.match(r'\s*(\w+)', flat)
+                        if m:
+                            yield m[1]
+
+    # 基准合并已有 NewerSelectors.inc + AppSelectorGaps.inc
+    found = set()
+    for inc in (SHIMS / 'mobile/NewerSelectors.inc', SHIMS / 'mobile/AppSelectorGaps.inc'):
+        if inc.exists():
+            found |= set(re.findall(r'"([^"]+)"', inc.read_text()))
+
+    sdk_root = Path(mac_sdk.SDK)
+    folders = [
+        sdk_root / 'System/iOSSupport/System/Library/Frameworks',
+        sdk_root / 'System/Library/Frameworks',
+        sdk_root / 'System/Cryptexes/OS/System/Library/Frameworks',
+    ]
+    for xcode in sorted(Path('/Applications').glob('Xcode*.app')):
+        ios_fw = xcode / 'Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/System/Library/Frameworks'
+        if ios_fw.exists():
+            folders.append(ios_fw)
+            break
+    added = set()
+    for folder in folders:
+        if not folder.exists():
+            continue
+        for header in folder.rglob('*.h'):
+            if any(p in header.parts for p in ('Matter.framework', 'AppKit.framework', 'Kernel.framework')):
+                continue
+            for sel in scan_header(header):
+                if sel and valid_sel.match(sel) and not sel.startswith(skip_prefix):
+                    added.add(sel)
+    all_sels = sorted((found | added), key=lambda s: s.encode('utf-8'))
+    out_path.write_text(
+        '// Auto-generated for iOS 15: methods added in iOS 16.0 to 18.x, sorted.\n'
+        + ''.join(f'    "{s}",\n' for s in all_sels)
+    )
+    print(f'[ios15] NewerSelectors15.inc: {len(all_sels)} selectors (+{len(added - found)} from iOS 16.0)')
+
+
 def main():
     if not SWIFT_SOURCES.exists():
         sys.exit('no sources of Swift: run scripts/modern/swiftrt/fetch_sources.sh')
@@ -732,6 +847,7 @@ def main():
     exists18 = set((REF.parent / '18.6/have.txt').read_text().split('\n'))
 
     OUT.mkdir(parents=True, exist_ok=True)
+    generate_newer_selectors_15(OUT / 'NewerSelectors15.inc')
     # 绝对符号 __swiftImmortalRefCount（与 build_missing.py 保持一致）
     immortal_s = OUT / 'immortal.s'
     immortal_s.write_text('.globl __swiftImmortalRefCount\n.set __swiftImmortalRefCount, 0xe0000004ffffffff\n')
@@ -796,6 +912,8 @@ def main():
                 else ['-std=c++17', '-fvisibility=hidden', '-fvisibility-inlines-hidden'] if s.endswith('.cpp')
                 else []
             )
+            if s == 'mobile/AppSelectorGaps.m':
+                extra += ['-I', str(OUT)]
             jobs.append(pool.submit(
                 run, s, CLANG + extra + ['-c', *(objc(s) if s.endswith('.m') else [SHIMS / s]), '-o', objects[s]],
             ))

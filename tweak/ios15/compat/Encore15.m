@@ -64,9 +64,90 @@ static void encore15_add_class(Class cls, SEL sel, id block, const char *types) 
     class_addMethod(meta, sel, imp_implementationWithBlock(block), types);
 }
 
-__attribute__((constructor))
-static void encore15_install_runtime_shims(void) {
-    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 15) return;
+static void encore15_add_assoc_object(Class cls, const char *getterName, const char *setterName, id (^defaultVal)(void)) {
+    if (!cls) return;
+    SEL gSel = sel_registerName(getterName);
+    SEL sSel = sel_registerName(setterName);
+    const void *key = (const void *)gSel;
+    encore15_add_instance(cls, gSel, ^id(id self) {
+        id val = objc_getAssociatedObject(self, key);
+        if (val) return val;
+        return defaultVal ? defaultVal() : nil;
+    }, "@@:");
+    encore15_add_instance(cls, sSel, ^(id self, id val) {
+        objc_setAssociatedObject(self, key, val, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }, "v@:@");
+}
+
+static void encore15_add_assoc_int(Class cls, const char *getterName, const char *setterName, NSInteger defaultVal) {
+    if (!cls) return;
+    SEL gSel = sel_registerName(getterName);
+    SEL sSel = sel_registerName(setterName);
+    const void *key = (const void *)gSel;
+    encore15_add_instance(cls, gSel, ^NSInteger(id self) {
+        NSNumber *n = objc_getAssociatedObject(self, key);
+        return n ? n.integerValue : defaultVal;
+    }, "q@:");
+    encore15_add_instance(cls, sSel, ^(id self, NSInteger val) {
+        objc_setAssociatedObject(self, key, @(val), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }, "v@:q");
+}
+
+static void encore15_add_assoc_bool(Class cls, const char *getterName, const char *setterName, BOOL defaultVal) {
+    if (!cls) return;
+    SEL gSel = sel_registerName(getterName);
+    SEL sSel = sel_registerName(setterName);
+    const void *key = (const void *)gSel;
+    encore15_add_instance(cls, gSel, ^BOOL(id self) {
+        NSNumber *n = objc_getAssociatedObject(self, key);
+        return n ? n.boolValue : defaultVal;
+    }, "B@:");
+    encore15_add_instance(cls, sSel, ^(id self, BOOL val) {
+        objc_setAssociatedObject(self, key, @(val), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }, "v@:B");
+}
+
+// iOS 16+: UIWindowSceneGeometry 轻量代理，供 -[UIWindowScene effectiveGeometry] 返回非空几何信息。
+@interface EncoreWindowSceneGeometry15 : NSObject
+@property (nonatomic, weak) UIWindowScene *scene;
+@end
+
+@implementation EncoreWindowSceneGeometry15
+- (CGRect)systemFrame {
+    UIWindowScene *sc = self.scene;
+    if (sc) return sc.coordinateSpace.bounds;
+    return UIScreen.mainScreen.bounds;
+}
+- (UIInterfaceOrientation)interfaceOrientation {
+    UIWindowScene *sc = self.scene;
+    return sc ? sc.interfaceOrientation : UIInterfaceOrientationPortrait;
+}
+- (CGSize)minimumSize { return CGSizeZero; }
+- (CGSize)maximumSize { return CGSizeMake(100000.0, 100000.0); }
+- (NSInteger)resizingRestrictions { return 0; }
+@end
+
+static void encore15_install_all(void) {
+    // iOS 16+: -[UNUserNotificationCenter setBadgeCount:withCompletionHandler:]
+    // 降级到 UIApplication.applicationIconBadgeNumber，并在主线程安全触发 completionHandler(nil) 防止 Swift async 挂起。
+    Class uncCls = objc_getClass("UNUserNotificationCenter");
+    encore15_add_instance(
+        uncCls,
+        sel_registerName("setBadgeCount:withCompletionHandler:"),
+        ^(id self, NSInteger newBadgeCount, void (^completionHandler)(NSError *error)) {
+            void (^apply)(void) = ^{
+                UIApplication *app = [UIApplication sharedApplication];
+                if (app) app.applicationIconBadgeNumber = newBadgeCount;
+                if (completionHandler) completionHandler(nil);
+            };
+            if ([NSThread isMainThread]) {
+                apply();
+            } else {
+                dispatch_async(dispatch_get_main_queue(), apply);
+            }
+        },
+        "v@:q@?"
+    );
 
     // iOS 16+: -[UIViewController setNeedsUpdateOfSupportedInterfaceOrientations]
     // 降级触发 iOS 15 旋转刷新，避免强调用崩溃（ChatGPT/Gemini/微信常用）。
@@ -106,7 +187,7 @@ static void encore15_install_runtime_shims(void) {
         "v@:"
     );
 
-    // iOS 16+: -[UIWindowScene requestGeometryUpdateWithPreferences:errorHandler:]
+    // iOS 16+: -[UIWindowScene requestGeometryUpdateWithPreferences:errorHandler:] & effectiveGeometry
     Class sceneCls = objc_getClass("UIWindowScene");
     encore15_add_instance(
         sceneCls,
@@ -116,48 +197,119 @@ static void encore15_install_runtime_shims(void) {
         },
         "v@:@@?"
     );
+    encore15_add_instance(
+        sceneCls,
+        sel_registerName("effectiveGeometry"),
+        ^id(id self) {
+            EncoreWindowSceneGeometry15 *geo = [EncoreWindowSceneGeometry15 new];
+            geo.scene = (UIWindowScene *)self;
+            return geo;
+        },
+        "@@:"
+    );
 
-    // iOS 16+: -[UIPasteControl ...] 与 -[UICalendarView ...] 等无需强崩时由 MissingClasses 兜底。
+    // iOS 16+: UIImage 可变值 SF Symbols 与 UIImageSymbolConfiguration 单色配置
+    encore15_add_class(
+        [UIImage class],
+        sel_registerName("systemImageNamed:variableValue:withConfiguration:"),
+        ^id(id self, NSString *name, double value, UIImageConfiguration *configuration) {
+            (void)value;
+            return [UIImage systemImageNamed:name withConfiguration:configuration];
+        },
+        "@@:@d@"
+    );
+    encore15_add_class(
+        [UIImage class],
+        sel_registerName("imageNamed:inBundle:variableValue:withConfiguration:"),
+        ^id(id self, NSString *name, NSBundle *bundle, double value, UIImageConfiguration *configuration) {
+            (void)value;
+            return [UIImage imageNamed:name inBundle:bundle withConfiguration:configuration];
+        },
+        "@@:@@d@"
+    );
+    encore15_add_class(
+        [UIImageSymbolConfiguration class],
+        sel_registerName("configurationPreferringMonochrome"),
+        ^id(id self) {
+            return [UIImageSymbolConfiguration unspecifiedConfiguration];
+        },
+        "@@:"
+    );
+
+    // iOS 16+: NSURL path(percentEncoded:) 与 appending(path:/component:directoryHint:)
+    encore15_add_instance(
+        [NSURL class],
+        sel_registerName("URLByAppendingPathComponent:directoryHint:"),
+        ^id(NSURL *self, NSString *component, NSInteger hint) {
+            if (!component) return self;
+            if (hint == 1) return [self URLByAppendingPathComponent:component isDirectory:YES];
+            if (hint == 2) return [self URLByAppendingPathComponent:component isDirectory:NO];
+            return [self URLByAppendingPathComponent:component];
+        },
+        "@@:@q"
+    );
+    encore15_add_instance(
+        [NSURL class],
+        sel_registerName("URLByAppendingPath:directoryHint:"),
+        ^id(NSURL *self, NSString *path, NSInteger hint) {
+            if (!path) return self;
+            if (hint == 1) return [self URLByAppendingPathComponent:path isDirectory:YES];
+            if (hint == 2) return [self URLByAppendingPathComponent:path isDirectory:NO];
+            return [self URLByAppendingPathComponent:path];
+        },
+        "@@:@q"
+    );
+    encore15_add_instance(
+        [NSURL class],
+        sel_registerName("pathWithPercentEncoded:"),
+        ^id(NSURL *self, BOOL percentEncoded) {
+            if (percentEncoded) {
+                NSURLComponents *comps = [NSURLComponents componentsWithURL:self resolvingAgainstBaseURL:YES];
+                if (comps.percentEncodedPath) return comps.percentEncodedPath;
+            }
+            return self.path ?: @"";
+        },
+        "@@:B"
+    );
+
     // iOS 16+: -[UITextView isFindInteractionEnabled] / setFindInteractionEnabled:
-    encore15_add_instance(
-        [UITextView class],
-        sel_registerName("isFindInteractionEnabled"),
-        ^BOOL(id self) { return NO; },
-        "B@:"
-    );
-    encore15_add_instance(
-        [UITextView class],
-        sel_registerName("setFindInteractionEnabled:"),
-        ^(id self, BOOL enabled) {},
-        "v@:B"
-    );
+    encore15_add_assoc_bool([UITextView class], "isFindInteractionEnabled", "setFindInteractionEnabled:", NO);
 
-    // iOS 16+: -[WKWebView isFindInteractionEnabled] / setFindInteractionEnabled:
+    // iOS 16+: -[WKWebView isFindInteractionEnabled] / setFindInteractionEnabled: & isInspectable (16.4)
     Class wkCls = objc_getClass("WKWebView");
-    encore15_add_instance(
-        wkCls,
-        sel_registerName("isFindInteractionEnabled"),
-        ^BOOL(id self) { return NO; },
-        "B@:"
-    );
-    encore15_add_instance(
-        wkCls,
-        sel_registerName("setFindInteractionEnabled:"),
-        ^(id self, BOOL enabled) {},
-        "v@:B"
-    );
+    encore15_add_assoc_bool(wkCls, "isFindInteractionEnabled", "setFindInteractionEnabled:", NO);
+    encore15_add_assoc_bool(wkCls, "isInspectable", "setInspectable:", NO);
 
-    // iOS 16+: -[UINavigationItem style] / setStyle:
-    encore15_add_instance(
-        [UINavigationItem class],
-        sel_registerName("style"),
-        ^NSInteger(id self) { return 0; },
-        "q@:"
-    );
-    encore15_add_instance(
-        [UINavigationItem class],
-        sel_registerName("setStyle:"),
-        ^(id self, NSInteger style) {},
-        "v@:q"
-    );
+    // iOS 16+: UINavigationItem 分组按钮与风格属性（数组属性默认返回 @[] 避免 Swift 桥接解包崩溃）
+    Class navItemCls = [UINavigationItem class];
+    encore15_add_assoc_int(navItemCls, "style", "setStyle:", 0);
+    encore15_add_assoc_object(navItemCls, "leadingItemGroups", "setLeadingItemGroups:", ^id { return @[]; });
+    encore15_add_assoc_object(navItemCls, "centerItemGroups", "setCenterItemGroups:", ^id { return @[]; });
+    encore15_add_assoc_object(navItemCls, "trailingItemGroups", "setTrailingItemGroups:", ^id { return @[]; });
+    encore15_add_assoc_object(navItemCls, "pinnedTrailingGroup", "setPinnedTrailingGroup:", nil);
+    encore15_add_assoc_object(navItemCls, "customizationIdentifier", "setCustomizationIdentifier:", nil);
+    encore15_add_assoc_object(navItemCls, "titleMenuProvider", "setTitleMenuProvider:", nil);
+    encore15_add_assoc_object(navItemCls, "documentProperties", "setDocumentProperties:", nil);
+    encore15_add_assoc_object(navItemCls, "renameDelegate", "setRenameDelegate:", nil);
+
+    // iOS 16+: UIBarButtonItem / UIButton / UIContextMenuConfiguration / UICollectionView / UITableView / UIPageControl
+    encore15_add_assoc_bool([UIBarButtonItem class], "isHidden", "setHidden:", NO);
+    encore15_add_assoc_int([UIBarButtonItem class], "preferredMenuElementOrder", "setPreferredMenuElementOrder:", 0);
+    encore15_add_assoc_int([UIButton class], "preferredMenuElementOrder", "setPreferredMenuElementOrder:", 0);
+    Class ctxMenuCls = objc_getClass("UIContextMenuConfiguration");
+    encore15_add_assoc_int(ctxMenuCls, "preferredMenuElementOrder", "setPreferredMenuElementOrder:", 0);
+    encore15_add_assoc_int(ctxMenuCls, "badgeCount", "setBadgeCount:", 0);
+    encore15_add_assoc_int([UICollectionView class], "selfSizingInvalidation", "setSelfSizingInvalidation:", 1);
+    encore15_add_assoc_int([UITableView class], "selfSizingInvalidation", "setSelfSizingInvalidation:", 1);
+    encore15_add_assoc_int([UIPageControl class], "direction", "setDirection:", 0);
+}
+
+__attribute__((constructor))
+static void encore15_install_runtime_shims(void) {
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 15) return;
+    encore15_install_all();
+    // 兜底延迟加载的框架（如 UserNotifications / WebKit）
+    dispatch_async(dispatch_get_main_queue(), ^{
+        encore15_install_all();
+    });
 }

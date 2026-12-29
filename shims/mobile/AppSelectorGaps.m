@@ -13,9 +13,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Everything Apple added from iOS 16.1 to 18 (scripts/gen_newer_selectors.py), sorted. Includes AppSelectorGaps.inc.
+// Everything Apple added from iOS 16.1 to 18 (or 16.0 to 18 when building for iOS 15), sorted.
 static const char *const kSelectors[] = {
+#if defined(ENCORE_SYSTEM) && ENCORE_SYSTEM <= 15
+#include "NewerSelectors15.inc"
+#else
 #include "NewerSelectors.inc"
+#endif
 };
 static int compareNames(const void *name, const void *entry) { return strcmp(name, *(const char *const *)entry); }
 static BOOL listed(SEL selector) {
