@@ -546,9 +546,51 @@ MetadataResponse instantiate(MetadataRequest request, const void *const *argumen
   return MetadataResponse{metadata, MetadataState::Complete};
 }
 
+static int encoreOpenNullMetaLog(void);
+static const char *encoreSafeCtxName(const void *desc);
+static void encoreFormatAddr(const void *addr, char *buf, size_t len);
+
+static const char *encoreMetaNameSafe(const void *arg) {
+  if (!arg) return "NULL";
+  if ((uintptr_t)arg < 0x10000) return "small";
+  auto *m = reinterpret_cast<const Metadata *>(arg);
+  auto kind = m->getKind();
+  if (kind == MetadataKind::Struct || kind == MetadataKind::Enum ||
+      kind == MetadataKind::Optional || kind == MetadataKind::Class) {
+    if (const char *n = encoreSafeCtxName(m->getTypeContextDescriptor())) return n;
+  }
+  return "meta";
+}
+
 SWIFT_CC(swift) MetadataResponse hookedGetGenericMetadata(MetadataRequest request, const void *const *arguments,
                                                           const TypeContextDescriptor *description) {
   if (!description) return MetadataResponse{nullptr, MetadataState::Complete};
+  if (arguments) {
+    if (const auto *gc = description->getGenericContext()) {
+      unsigned nkey = gc->getGenericContextHeader().NumKeyArguments;
+      unsigned nparams = gc->getGenericContextHeader().NumParams;
+      unsigned check = nkey < 16 ? nkey : 16;
+      for (unsigned i = 0; i < check; i++) {
+        if (arguments[i] == nullptr) {
+          static int logged = 0;
+          if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 32) {
+            int fd = encoreOpenNullMetaLog();
+            if (fd >= 0) {
+              const char *tname = encoreSafeCtxName(description);
+              const char *a0 = (nkey > 0 && 0 < nparams) ? encoreMetaNameSafe(arguments[0]) : "-";
+              const char *a1 = (nkey > 1 && 1 < nparams) ? encoreMetaNameSafe(arguments[1]) : "-";
+              char cl[160] = "?";
+              encoreFormatAddr(__builtin_return_address(0), cl, sizeof(cl));
+              dprintf(fd, "GEN_NULLARG type=%s nkey=%u nparams=%u null_i=%u a0=%s a1=%s caller=%s\n",
+                      tname ? tname : "?", nkey, nparams, i, a0, a1, cl);
+              close(fd);
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
   if (needsOwnInstantiation(description)) return instantiate(request, arguments, description);
   return originalGetGenericMetadata(request, arguments, description);
 }

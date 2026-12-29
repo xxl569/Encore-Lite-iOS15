@@ -390,3 +390,81 @@ public struct UIHostingControllerSizingOptions: OptionSet, Sendable {
     public static let intrinsicContentSize = EncoreSwiftUI15::UIHostingControllerSizingOptions(rawValue: 1 << 0)
     public static let preferredContentSize = EncoreSwiftUI15::UIHostingControllerSizingOptions(rawValue: 1 << 1)
 }
+
+public struct _OverlayPreferenceModifier<Key: PreferenceKey, Value: View>: ViewModifier {
+    public var transform: (Key.Value) -> Value
+
+    public init(transform: @escaping (Key.Value) -> Value) {
+        self.transform = transform
+    }
+
+    public func body(content: Content) -> some View {
+        content.overlayPreferenceValue(Key.self, transform)
+    }
+}
+
+public struct _BackgroundPreferenceModifier<Key: PreferenceKey, Value: View>: ViewModifier {
+    public var transform: (Key.Value) -> Value
+
+    public init(transform: @escaping (Key.Value) -> Value) {
+        self.transform = transform
+    }
+
+    public func body(content: Content) -> some View {
+        content.backgroundPreferenceValue(Key.self, transform)
+    }
+}
+
+public struct _GeometryActionModifier<Value>: ViewModifier {
+    public var value: (GeometryProxy) -> Value
+    public var action: (Value) -> Void
+
+    public init(value: @escaping (GeometryProxy) -> Value, action: @escaping (Value) -> Void) {
+        self.value = value
+        self.action = action
+    }
+
+    public func body(content: Content) -> some View {
+        content
+    }
+}
+
+public struct GroupedFormStyle: FormStyle {
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View {
+        EmptyView()
+    }
+}
+
+public struct NavigationSplitViewVisibility: Equatable, Sendable {
+    @usableFromInline let rawValue: Int
+    @usableFromInline init(_ rawValue: Int) { self.rawValue = rawValue }
+    public static var automatic: EncoreSwiftUI15::NavigationSplitViewVisibility { .init(0) }
+    public static var all: EncoreSwiftUI15::NavigationSplitViewVisibility { .init(1) }
+    public static var doubleColumn: EncoreSwiftUI15::NavigationSplitViewVisibility { .init(2) }
+    public static var detailOnly: EncoreSwiftUI15::NavigationSplitViewVisibility { .init(3) }
+    public static func == (lhs: EncoreSwiftUI15::NavigationSplitViewVisibility, rhs: EncoreSwiftUI15::NavigationSplitViewVisibility) -> Bool {
+        lhs.rawValue == rhs.rawValue
+    }
+}
+
+public struct NavigationSplitView<Sidebar: View, Content: View, Detail: View>: View {
+    @usableFromInline let sidebar: Sidebar
+    @usableFromInline let detail: Detail
+
+    public init(
+        columnVisibility: Binding<EncoreSwiftUI15::NavigationSplitViewVisibility>,
+        @ViewBuilder sidebar: () -> Sidebar,
+        @ViewBuilder detail: () -> Detail
+    ) where Content == EmptyView {
+        self.sidebar = sidebar()
+        self.detail = detail()
+    }
+
+    public var body: some View {
+        NavigationView {
+            sidebar
+            detail
+        }
+    }
+}
