@@ -391,31 +391,41 @@ public struct UIHostingControllerSizingOptions: OptionSet, Sendable {
     public static let preferredContentSize = EncoreSwiftUI15::UIHostingControllerSizingOptions(rawValue: 1 << 1)
 }
 
+@frozen
 public struct _OverlayPreferenceModifier<Key: PreferenceKey, Value: View>: ViewModifier {
     public var transform: (Key.Value) -> Value
+    public var alignment: Alignment
 
-    public init(transform: @escaping (Key.Value) -> Value) {
+    public init(alignment: Alignment = .center, transform: @escaping (Key.Value) -> Value) {
         self.transform = transform
+        self.alignment = alignment
     }
 
     public func body(content: Content) -> some View {
-        content.overlayPreferenceValue(Key.self, transform)
+        content.overlayPreferenceValue(Key.self) { val in
+            transform(val)
+        }
     }
 }
 
+@frozen
 public struct _BackgroundPreferenceModifier<Key: PreferenceKey, Value: View>: ViewModifier {
     public var transform: (Key.Value) -> Value
+    public var alignment: Alignment
 
-    public init(transform: @escaping (Key.Value) -> Value) {
+    public init(alignment: Alignment = .center, transform: @escaping (Key.Value) -> Value) {
         self.transform = transform
+        self.alignment = alignment
     }
 
     public func body(content: Content) -> some View {
-        content.backgroundPreferenceValue(Key.self, transform)
+        content.backgroundPreferenceValue(Key.self) { val in
+            transform(val)
+        }
     }
 }
 
-public struct _GeometryActionModifier<Value>: ViewModifier {
+public struct _GeometryActionModifier<Value: Equatable>: ViewModifier {
     public var value: (GeometryProxy) -> Value
     public var action: (Value) -> Void
 
