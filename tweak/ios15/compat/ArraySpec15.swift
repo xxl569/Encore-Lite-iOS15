@@ -59,7 +59,9 @@ extension Array where Element == AnyObject {
             req = Swift.max(minimumCapacity, capacity * 2)
         }
         if !bufferIsUnique { _encoreArrayUnique(&self) }
-        _encoreArrayReserve(&self, req)
+        if req > capacity {
+            _encoreArrayReserve(&self, req)
+        }
     }
 
     @_silgen_name("$sSa37_appendElementAssumeUniqueAndCapacity_03newB0ySi_xntFyXl_Ts5")
@@ -91,7 +93,9 @@ extension ContiguousArray where Element == AnyObject {
 
     @_silgen_name("$ss15ContiguousArrayV36_reserveCapacityAssumingUniqueBuffer8oldCountySi_tFyXl_Ts5")
     public mutating func _encore15ReserveAssumingUnique(oldCount: Int) {
-        let req = capacity < Int.max / 2 ? Swift.max(oldCount + 1, capacity * 2) : oldCount + 1
+        let minCap = oldCount + 1
+        guard minCap > capacity else { return }
+        let req = capacity < Int.max / 2 ? Swift.max(minCap, capacity * 2) : minCap
         _encoreContiguousReserve(&self, req)
     }
 
