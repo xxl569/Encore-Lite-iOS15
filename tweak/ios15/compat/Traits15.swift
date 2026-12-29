@@ -618,18 +618,6 @@ extension UIPresentationController {
     public func unregisterTraits(_ token: NSObject) { encoreStopObservingTraits(token) }
 }
 
-extension UIApplication {
-    public class var openNotificationSettingsURLString: String {
-        UIApplication.openSettingsURLString
-    }
-}
-
-extension UIBarButtonItemGroup {
-    public static func fixedGroup(representativeItem: UIBarButtonItem? = nil, items: [UIBarButtonItem]) -> UIBarButtonItemGroup {
-        UIBarButtonItemGroup(barButtonItems: items, representativeItem: representativeItem)
-    }
-}
-
 // iOS 16 has the operators, but the conformance came with iOS 17. The name keeps this one apart from the system's operator.
 extension UIContentSizeCategory: Comparable {
   @_silgen_name("encoreContentSizeCategoryIsLess")

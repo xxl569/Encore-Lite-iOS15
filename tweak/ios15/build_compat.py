@@ -127,6 +127,7 @@ MODULES = [
     ('EncoreFoundation15', ['../tweak/ios15/compat/Foundation15.swift'], 'Foundation', []),
     ('EncoreLocale15', ['../tweak/ios15/compat/Locale15.swift'], 'Foundation', []),
     ('EncoreSwiftUI15', ['../tweak/ios15/compat/SwiftUI15.swift'], 'SwiftUI', []),
+    ('EncoreUIKit15', ['../tweak/ios15/compat/UIKit15.swift'], 'UIKit', []),
     ('EncoreStringProcessing15', ['../tweak/ios15/compat/StringProcessing15.swift'], '_StringProcessing', []),
     ('EncoreStreamCompat', ['baseline/streamcompat/stream.swift'], None, []),
     ('Dispatch@attrs', ['baseline/dshim/attrs.swift'], 'Dispatch', ['-I', str(SHIMS / 'baseline/dshim')]),
@@ -1006,11 +1007,16 @@ def main():
         jobs.append(pool.submit(enumerated, run, objects))
         failed = [(n, e) for n, c, e in (j.result() for j in jobs) if c]
 
+    critical_failed = []
     for name, error in failed:
         err_lines = [l.rsplit('/', 1)[-1] for l in error.splitlines() if 'error:' in l and l[:1] != ' '][:14]
         summary = '\n   '.join(err_lines) if err_lines else error.strip()[-800:]
         print('NOT COMPILED', name, '|', summary[:1800])
         objects.pop(name, None)
+        if name.endswith('15') or name in ('EncoreStreamCompat', 'Dispatch@attrs', 'EncoreDispatchInit', 'EncoreDispatchShim'):
+            critical_failed.append(name)
+    if critical_failed:
+        sys.exit('CRITICAL MODULES FAILED TO COMPILE: ' + ', '.join(critical_failed))
 
     defined = {s for p in objects.values() if p.exists() for s in defined_names(p)}
     system = have15 - set(FORCED)
@@ -1231,7 +1237,7 @@ def main():
             or s.startswith(('_$s11Observation', '_$s9SwiftData', '_$s18_SwiftData_SwiftUI', '_$s2os21OSAllocatedUnfairLock', '_$ss8Duration', '_$ss5Clock', '_$ss15ContinuousClock', '_$ss15SuspendingClock', '_$ss15InstantProtocol'))
             or provided[s] in (
                 'EncoreArraySpec15', 'EncoreClock15', 'EncoreOS15', 'EncoreFoundation15',
-                'EncoreLocale15', 'EncoreSwiftUI15',
+                'EncoreLocale15', 'EncoreSwiftUI15', 'EncoreUIKit15',
                 'EncoreStringProcessing15', 'EncoreActivityKit15', 'EncoreTraits15',
                 'EncoreStreamCompat', 'Dispatch@attrs', 'EncoreDispatchInit', 'EncoreDispatchShim',
                 'EncoreUnitCurve', 'EncoreLazyState', 'EncoreTransitions', 'EncoreBindable', 'EncoreSwiftUIExt',
