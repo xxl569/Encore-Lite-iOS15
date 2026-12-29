@@ -13,13 +13,8 @@
 // which resolves to `any Error` and its self-conformance. That is the
 // widest correct answer: iOS 16 iterators throw untyped `any Error`.
 #include <dlfcn.h>
-#include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
 
 typedef struct {
     const void *value;
@@ -77,36 +72,7 @@ MetadataResponse swift_getAssociatedTypeWitness(size_t request, void *table,
     static TypeWitnessFn original;
     if (!original)
         original = (TypeWitnessFn)dlsym(swiftCore(), "swift_getAssociatedTypeWitness");
-    MetadataResponse res = original(request, table, type, base, requirement);
-    if (!res.value) {
-        static int logged = 0;
-        if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 64) {
-            char lpath[512];
-            const char *td = getenv("TMPDIR");
-            int fd = -1;
-            if (td && td[0]) {
-                size_t n = strlen(td);
-                snprintf(lpath, sizeof(lpath), "%s%sencore_nullgen.log", td, td[n - 1] == '/' ? "" : "/");
-                fd = open(lpath, O_WRONLY | O_CREAT | O_APPEND, 0666);
-            }
-            if (fd < 0) fd = open("/private/var/tmp/encore_nullgen.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
-            if (fd >= 0) {
-                Dl_info ci = {0};
-                const void *ret = __builtin_return_address(0);
-                const char *img = "?";
-                unsigned long off = 0;
-                if (ret && dladdr(ret, &ci) && ci.dli_fname) {
-                    const char *sl = strrchr(ci.dli_fname, '/');
-                    img = sl ? sl + 1 : ci.dli_fname;
-                    off = (unsigned long)((uintptr_t)ret - (uintptr_t)ci.dli_fbase);
-                }
-                dprintf(fd, "ATWNULL table=%p type=%p base=%p req=%p caller=%s+0x%lx\n",
-                        table, type, base, requirement, img, off);
-                close(fd);
-            }
-        }
-    }
-    return res;
+    return original(request, table, type, base, requirement);
 }
 
 __attribute__((visibility("default")))

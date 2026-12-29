@@ -1,5 +1,6 @@
 // iOS 16+ SwiftUI 常用基础值与修饰符兼容层（Color.resolve / Font.system / Scroll / Toolbar / PresentationDetent / lineLimit）
 // 编译参数：-module-name EncoreSwiftUI15 -Xfrontend -module-abi-name SwiftUI
+import CoreText
 import SwiftUI
 import UIKit
 
@@ -84,17 +85,69 @@ extension Color {
     }
 }
 
+private func _encore15UIFontWeight(_ w: Font.Weight?) -> UIFont.Weight {
+    guard let w = w else { return .regular }
+    switch w {
+    case .ultraLight: return .ultraLight
+    case .thin: return .thin
+    case .light: return .light
+    case .regular: return .regular
+    case .medium: return .medium
+    case .semibold: return .semibold
+    case .bold: return .bold
+    case .heavy: return .heavy
+    case .black: return .black
+    default: return .regular
+    }
+}
+
+private func _encore15FontDesign(_ d: Font.Design?) -> UIFontDescriptor.SystemDesign {
+    guard let d = d else { return .default }
+    switch d {
+    case .serif: return .serif
+    case .rounded: return .rounded
+    case .monospaced: return .monospaced
+    default: return .default
+    }
+}
+
+private func _encore15TextStyle(_ s: Font.TextStyle) -> UIFont.TextStyle {
+    switch s {
+    case .largeTitle: return .largeTitle
+    case .title: return .title1
+    case .title2: return .title2
+    case .title3: return .title3
+    case .headline: return .headline
+    case .subheadline: return .subheadline
+    case .body: return .body
+    case .callout: return .callout
+    case .footnote: return .footnote
+    case .caption: return .caption1
+    case .caption2: return .caption2
+    @unknown default: return .body
+    }
+}
+
+private func _encore15MakeSystemFont(size: CGFloat, weight: Font.Weight?, design: Font.Design?) -> Font {
+    let base = UIFont.systemFont(ofSize: size, weight: _encore15UIFontWeight(weight))
+    let sysDesign = _encore15FontDesign(design)
+    if sysDesign != .default, let desc = base.fontDescriptor.withDesign(sysDesign) {
+        return Font(UIFont(descriptor: desc, size: size) as CTFont)
+    }
+    return Font(base as CTFont)
+}
+
 extension Font {
     public static func system(size: CGFloat, weight: Font.Weight? = nil, design: Font.Design? = nil) -> Font {
-        return Font.system(size: size, weight: weight ?? .regular, design: design ?? .default)
+        return _encore15MakeSystemFont(size: size, weight: weight, design: design)
     }
 
     public static func system(_ style: Font.TextStyle, design: Font.Design? = nil, weight: Font.Weight? = nil) -> Font {
-        let base = Font.system(style, design: design ?? .default)
-        if let weight = weight {
-            return base.weight(weight)
+        let preferred = UIFont.preferredFont(forTextStyle: _encore15TextStyle(style))
+        if weight == nil && (design == nil || design == .default) {
+            return Font(preferred as CTFont)
         }
-        return base
+        return _encore15MakeSystemFont(size: preferred.pointSize, weight: weight, design: design)
     }
 }
 

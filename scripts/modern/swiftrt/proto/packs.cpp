@@ -23,14 +23,12 @@
 #include "swift/ABI/Metadata.h"
 #include "swift/Runtime/Metadata.h"
 #include <dlfcn.h>
-#include <fcntl.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <pthread.h>
 #include <sched.h>
 #include <unistd.h>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -546,138 +544,11 @@ MetadataResponse instantiate(MetadataRequest request, const void *const *argumen
   return MetadataResponse{metadata, MetadataState::Complete};
 }
 
-static int encoreOpenDiagLog(void) {
-  char path[512];
-  const char *td = getenv("TMPDIR");
-  if (td && td[0]) {
-    size_t n = strlen(td);
-    snprintf(path, sizeof(path), "%s%sencore_nullgen.log", td, td[n - 1] == '/' ? "" : "/");
-    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
-    if (fd >= 0) return fd;
-  }
-  return open("/private/var/tmp/encore_nullgen.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
-}
-
-static const char *encoreRelTarget(const void *field) {
-  int32_t v = 0;
-  memcpy(&v, field, sizeof(v));
-  return v ? (const char *)field + v : nullptr;
-}
-
-static const char *encoreSafeName(const void *desc) {
-  if (!desc) return nullptr;
-  uint32_t flags = 0;
-  memcpy(&flags, desc, sizeof(flags));
-  uint32_t kind = flags & 0x1fu;
-  // 只有 Module(0)、Class(16)、Struct(17)、Enum(18) 在偏移 +8 处存放合法的 C 字符串 Name
-  if (kind == 0 || (kind >= 16 && kind <= 18)) {
-    return encoreRelTarget((const char *)desc + 8);
-  }
-  return nullptr;
-}
-
-static void encoreDescName(const void *desc, char *buf, size_t len) {
-  if (!desc || !len) { if (len) buf[0] = 0; return; }
-  const char *name = encoreSafeName(desc);
-  const void *parent = encoreRelTarget((const char *)desc + 4);
-  const char *pname = encoreSafeName(parent);
-  if (pname && name) snprintf(buf, len, "%s.%s", pname, name);
-  else if (name) snprintf(buf, len, "%s", name);
-  else snprintf(buf, len, "desc(k=%u)", (unsigned)(*(const uint32_t *)desc & 0x1fu));
-}
-
-static void encoreArgNameDepth(const void *arg, bool isType, int depth, char *buf, size_t len) {
-  if (!arg) { snprintf(buf, len, "NULL"); return; }
-  if (!isType || (uintptr_t)arg < 0x10000) { snprintf(buf, len, "0x%lx", (unsigned long)(uintptr_t)arg); return; }
-  auto *m = reinterpret_cast<const Metadata *>(arg);
-  auto kind = m->getKind();
-  if (kind == MetadataKind::Struct || kind == MetadataKind::Enum ||
-      kind == MetadataKind::Optional || kind == MetadataKind::Class) {
-    if (const auto *d = m->getTypeContextDescriptor()) {
-      char base[96] = "?";
-      encoreDescName(d, base, sizeof(base));
-      if (depth > 0) {
-        if (const auto *gc = d->getGenericContext()) {
-          unsigned np = gc->getGenericContextHeader().NumParams;
-          auto *gargs = reinterpret_cast<const void *const *>(m->getGenericArgs());
-          if (gargs && np > 0 && np <= 8) {
-            char g0[64] = "-", g1[64] = "-";
-            encoreArgNameDepth(gargs[0], true, depth - 1, g0, sizeof(g0));
-            if (np > 1) {
-              encoreArgNameDepth(gargs[1], true, depth - 1, g1, sizeof(g1));
-              snprintf(buf, len, "%s<%s, %s>", base, g0, g1);
-            } else {
-              snprintf(buf, len, "%s<%s>", base, g0);
-            }
-            return;
-          }
-        }
-      }
-      snprintf(buf, len, "%s", base);
-      return;
-    }
-  }
-  snprintf(buf, len, "meta(k=0x%x)@%p", (unsigned)kind, arg);
-}
-
-static void encoreLogNullGeneric(const char *tag, const TypeContextDescriptor *desc,
-                                 const void *const *arguments, unsigned nkey, unsigned nparams,
-                                 const void *caller) {
-  static int logged = 0;
-  if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) >= 128) return;
-  int fd = encoreOpenDiagLog();
-  if (fd < 0) return;
-  char tname[160] = "?", a0[160] = "-", a1[160] = "-", a2[96] = "-";
-  encoreDescName(desc, tname, sizeof(tname));
-  if (arguments && nkey > 0) encoreArgNameDepth(arguments[0], 0 < nparams, 2, a0, sizeof(a0));
-  if (arguments && nkey > 1) encoreArgNameDepth(arguments[1], 1 < nparams, 2, a1, sizeof(a1));
-  if (arguments && nkey > 2) encoreArgNameDepth(arguments[2], 2 < nparams, 0, a2, sizeof(a2));
-  Dl_info info = {};
-  const char *img = "?";
-  unsigned long off = 0;
-  if (caller && dladdr(caller, &info) && info.dli_fname) {
-    const char *slash = strrchr(info.dli_fname, '/');
-    img = slash ? slash + 1 : info.dli_fname;
-    off = (unsigned long)((uintptr_t)caller - (uintptr_t)info.dli_fbase);
-  }
-  dprintf(fd, "%s type=%s nkey=%u nparams=%u a0=%s a1=%s a2=%s caller=%s+0x%lx\n",
-          tag, tname, nkey, nparams, a0, a1, a2, img, off);
-  close(fd);
-}
-
 SWIFT_CC(swift) MetadataResponse hookedGetGenericMetadata(MetadataRequest request, const void *const *arguments,
                                                           const TypeContextDescriptor *description) {
   if (!description) return MetadataResponse{nullptr, MetadataState::Complete};
-  unsigned nkey = 0, nparams = 0;
-  if (const auto *gc = description->getGenericContext()) {
-    const auto &hdr = gc->getGenericContextHeader();
-    nkey = hdr.NumKeyArguments;
-    nparams = hdr.NumParams;
-  }
-  const char *rawName = encoreSafeName(description);
-  bool isTree = rawName && strcmp(rawName, "Tree") == 0;
-  bool hasNull = false;
-  if (arguments && nkey > 0) {
-    unsigned check = nkey < 16 ? nkey : 16;
-    for (unsigned i = 0; i < check; i++) {
-      if (arguments[i] == nullptr) {
-        hasNull = true;
-        break;
-      }
-    }
-  }
-  if (hasNull) {
-    encoreLogNullGeneric("NULLARG", description, arguments, nkey, nparams, __builtin_return_address(0));
-  } else if (isTree) {
-    encoreLogNullGeneric("TREE", description, arguments, nkey, nparams, __builtin_return_address(0));
-  }
-  MetadataResponse res = needsOwnInstantiation(description)
-                             ? instantiate(request, arguments, description)
-                             : originalGetGenericMetadata(request, arguments, description);
-  if (!res.Value) {
-    encoreLogNullGeneric("NULLRET", description, arguments, nkey, nparams, __builtin_return_address(0));
-  }
-  return res;
+  if (needsOwnInstantiation(description)) return instantiate(request, arguments, description);
+  return originalGetGenericMetadata(request, arguments, description);
 }
 
 // A witness table of a conformance that depends on packs keeps the lists of witness tables it is made with. Callers have
