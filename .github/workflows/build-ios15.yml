@@ -38,6 +38,7 @@ jobs:
           sudo mkdir -p /usr/local/bin
           sudo curl -fsSL "$LDID_URL" -o /usr/local/bin/ldid
           sudo chmod 755 /usr/local/bin/ldid
+          python3 -c "import numpy" 2>/dev/null || python3 -m pip install --break-system-packages --only-binary=:all: numpy
           which ldid
 
       - name: Restore Swift 6.4.2 sources cache
