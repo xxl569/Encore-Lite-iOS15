@@ -35,7 +35,7 @@ extension URL {
 }
 
 extension URLComponents {
-    public init?(string: String, encodingInvalidCharacters: Bool) {
+    public init?(string: __shared String, encodingInvalidCharacters: Bool) {
         if let direct = URLComponents(string: string) {
             self = direct
             return

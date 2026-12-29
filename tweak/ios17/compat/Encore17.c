@@ -27,5 +27,5 @@ __attribute__((visibility("hidden"))) const void *encore_graph_value(unsigned at
     typedef struct { const void *value; _Bool changed; } Value;
     static Value (*get)(unsigned, unsigned, const void *);
     if (!get) get = (Value (*)(unsigned, unsigned, const void *))dlsym(RTLD_DEFAULT, "AGGraphGetValue");
-    return get(attribute, 0, type).value;
+    return get ? get(attribute, 0, type).value : NULL;
 }

@@ -29,9 +29,14 @@ static void encore_init_static_array_meta(void) {
     if (dst && src) {
         memcpy(dst, src, 512);
     }
-    void *fh = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_LAZY);
-    void *orig = fh ? dlsym(fh, "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF") : 0;
-    if (!orig) orig = dlsym(RTLD_DEFAULT, "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF");
+    void *orig = 0;
+    void *sfd = dlopen("/usr/lib/swift/libswiftFoundation.dylib", RTLD_LAZY);
+    if (sfd) orig = dlsym(sfd, "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF");
+    if (!orig) {
+        void *fh = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_LAZY);
+        if (fh) orig = dlsym(fh, "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF");
+    }
+    if (!orig) orig = dlsym(RTLD_NEXT, "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF");
     g_encore_orig_bridge = orig;
 }
 

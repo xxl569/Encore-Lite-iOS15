@@ -24,9 +24,18 @@ void *encoreBridgeArray(uint64_t *storage, const void *element) __asm__("_$sSa10
 void *encoreBridgeArray(uint64_t *storage, const void *element) {
     static void *(*original)(void *, const void *);
     if (!original) {
-        void *foundation = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_LAZY);
-        original = (void *(*)(void *, const void *))dlsym(foundation, "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF");
+        static const char *const libs[] = {
+            "/usr/lib/swift/libswiftFoundation.dylib",
+            "/System/Library/Frameworks/Foundation.framework/Foundation",
+        };
+        for (size_t i = 0; i < sizeof(libs) / sizeof(libs[0]) && !original; i++) {
+            void *h = dlopen(libs[i], RTLD_LAZY);
+            void *sym = h ? dlsym(h, "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF") : NULL;
+            if (sym && sym != (void *)&encoreBridgeArray)
+                original = (void *(*)(void *, const void *))sym;
+        }
     }
+    if (!original) return NULL;
     if (isImmortal(storage[1])) {
         const void *is = (const void *)(uintptr_t)storage[0];
         bool ours = is == (const void *)encoreStaticArrayMeta || is == typedStorage(coreMetadata("$sSSN"))

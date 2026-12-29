@@ -546,6 +546,7 @@ MetadataResponse instantiate(MetadataRequest request, const void *const *argumen
 
 SWIFT_CC(swift) MetadataResponse hookedGetGenericMetadata(MetadataRequest request, const void *const *arguments,
                                                           const TypeContextDescriptor *description) {
+  if (!description) return MetadataResponse{nullptr, MetadataState::Complete};
   if (needsOwnInstantiation(description)) return instantiate(request, arguments, description);
   return originalGetGenericMetadata(request, arguments, description);
 }
@@ -556,6 +557,7 @@ const WitnessTable *(*originalGetWitnessTable)(const ProtocolConformanceDescript
 
 const WitnessTable *hookedGetWitnessTable(const ProtocolConformanceDescriptor *conformance, const Metadata *type,
                                           const void *const *arguments) {
+  if (!conformance) return nullptr;
   if (arguments && conformance->getConditionalRequirements().size()) {
     const PackConformance *kept = __atomic_load_n(&packBucket(conformance), __ATOMIC_ACQUIRE);
     while (kept && kept->descriptor != (const int32_t *)conformance) kept = kept->next;
