@@ -232,6 +232,7 @@ FORCED = [
     '__swiftImmortalRefCount',
     '__ZNSt3__122__libcpp_verbose_abortEPKcz',
     '__ZNSt3__18to_charsEPcS0_dNS_12chars_formatEi',
+    '_swift_task_currentPriority',
 ]
 FORCED += [l.split()[0] for l in (SHIMS / 'mobile/forced.txt').read_text().splitlines() if l.startswith('_$s7SwiftUI3TabV')]
 
@@ -434,6 +435,10 @@ def build_companion_dylibs(run, have15):
     for out_name, install_name, prefixes in reexport_specs:
         if out_name == 'libswiftSynchronization.dylib':
             syms = sorted(s for s in main_exports if '15Synchronization' in s)
+        elif out_name == 'ImagePlayground':
+            syms = sorted(s for s in main_exports if '15ImagePlayground' in s)
+        elif out_name == 'ContactProvider':
+            syms = sorted(s for s in main_exports if '15ContactProvider' in s)
         else:
             syms = sorted(s for s in main_exports if s.startswith(prefixes))
         sym_list = OUT / (out_name + '.exports.txt')

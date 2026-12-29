@@ -4,8 +4,19 @@
 #import <UIKit/UIKit.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <pthread/qos.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+
+// iOS 16+ libswift_Concurrency.dylib 新增的 swift_task_currentPriority 在 iOS 15.6.1 缺失。
+// Darwin qos_class_t 枚举值与 Swift JobPriority / TaskPriority 数值一致（0x21/0x19/0x15/0x11/0x09）。
+__attribute__((visibility("default"), used))
+size_t swift_task_currentPriority(const void *task) {
+    (void)task;
+    qos_class_t q = qos_class_self();
+    return q ? (size_t)q : (size_t)QOS_CLASS_DEFAULT;
+}
 
 // ObservationRegistrar 可选变更通知弱桩（iOS 15 精简路径安全空操作）
 __attribute__((weak, visibility("hidden"))) void encore_observation_changed(void) {}
