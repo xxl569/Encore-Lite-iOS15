@@ -315,6 +315,7 @@ public struct ReservedRegion: Equatable, Sendable {
         @usableFromInline init(_ rawValue: Int) { self.rawValue = rawValue }
         public static var division: EncoreCoord15::ReservedRegion.Kind { .init(0) }
     }
+    @frozen
     public struct QueryOptions: OptionSet, Sendable {
         public let rawValue: Int
         public init(rawValue: Int) { self.rawValue = rawValue }
@@ -325,6 +326,7 @@ public struct ReservedRegion: Equatable, Sendable {
 }
 
 extension GeometryProxy {
+    @_silgen_name("$s7SwiftUI13GeometryProxyV15reservedRegions4kind7options23layoutDirectionBehaviorSayAA14ReservedRegionVGAI4KindV_AI12QueryOptionsVAA06LayoutjK0OtF")
     public func reservedRegions(
         kind: EncoreCoord15::ReservedRegion.Kind,
         options: EncoreCoord15::ReservedRegion.QueryOptions = [],

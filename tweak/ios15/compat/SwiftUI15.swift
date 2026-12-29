@@ -344,15 +344,28 @@ public struct UnevenRoundedRectangle: InsettableShape {
     }
 }
 
+@usableFromInline
+internal final class _EncoreAnyShapeBox {
+    @usableFromInline let _path: (CGRect) -> Path
+    @usableFromInline init(_ path: @escaping (CGRect) -> Path) {
+        self._path = path
+    }
+}
+
+@frozen
 public struct AnyShape: Shape {
-    private let _path: (CGRect) -> Path
+    @usableFromInline let storage: _EncoreAnyShapeBox
 
     public init<S: Shape>(_ shape: S) {
-        self._path = { shape.path(in: $0) }
+        if let any = shape as? EncoreSwiftUI15::AnyShape {
+            self.storage = any.storage
+        } else {
+            self.storage = _EncoreAnyShapeBox { shape.path(in: $0) }
+        }
     }
 
     public func path(in rect: CGRect) -> Path {
-        _path(rect)
+        storage._path(rect)
     }
 }
 
@@ -448,6 +461,7 @@ public struct _BackgroundPreferenceModifier<Key: PreferenceKey, Value: View>: Vi
     }
 }
 
+@frozen
 public struct _GeometryActionModifier<Value: Equatable>: ViewModifier {
     public var value: (GeometryProxy) -> Value
     public var action: (Value) -> Void
