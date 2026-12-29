@@ -1,0 +1,13 @@
+#!@ROOT@/bin/sh
+PATH="@ROOT@/usr/bin:@ROOT@/bin:@ROOT@/usr/sbin:@ROOT@/sbin:$PATH"
+case "$1" in
+remove)
+    case "$(uname -r)" in 21.*|22.*) more=CommCenter ;; *) more= ;; esac
+    for name in installd appstored AppStore TestFlight $more installcoordinationd com.apple.MobileInstallationHelperService; do
+        killall -9 "$name" 2>/dev/null
+    done
+    uicache -a 2>/dev/null ;;
+purge)
+    rm -rf @STATE@ @ROOT@/var/lib/encore-lite ;;
+esac
+exit 0

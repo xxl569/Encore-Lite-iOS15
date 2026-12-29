@@ -1,0 +1,141 @@
+name: Build Encore Lite iOS 15 (RootHide)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  IOS15_IPSW: https://updates.cdn-apple.com/2022SummerFCS/fullrestores/012-52889/B5338EBD-ED5C-4637-A829-6A269A2BD916/iPhone_5.5_P3_15.6.1_19G82_Restore.ipsw
+  IOS18_IPSW: https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-21554/7316CD88-AFC3-45E3-872B-933027BC1754/iPhone16,1_18.6.2_22G100_Restore.ipsw
+  ENCORE_MIN_IOS: "15.0"
+  ENCORE_IOS15_VERSION: "15.6"
+
+jobs:
+  build-ios15-roothide:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Inspect toolchain and install dependencies
+        run: |
+          set -euo pipefail
+          xcrun --show-sdk-path
+          xcrun --show-sdk-version
+          xcrun swiftc --version
+          python3 --version
+          brew update --quiet || true
+          brew install ipsw ldid || (brew install ipsw && brew install ProcursusTeam/tap/ldid)
+          python3 -c "import numpy" 2>/dev/null || python3 -m pip install --break-system-packages numpy
+          which ipsw ldid
+
+      - name: Cache Swift 6.4.2 sources
+        id: cache-swift
+        uses: actions/cache@v4
+        with:
+          path: build/modern/swiftrt/swift-6.4.2
+          key: swift-src-${{ hashFiles('scripts/modern/swiftrt/fetch_sources.sh') }}
+
+      - name: Fetch Swift 6.4.2 sources
+        if: steps.cache-swift.outputs.cache-hit != 'true'
+        run: bash scripts/modern/swiftrt/fetch_sources.sh
+
+      - name: Cache iOS 15.6.1 and iOS 18.6.2 reference exports
+        id: cache-refs
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/ios15/ref/15.6/tbds
+            build/ios15/ref/15.6/have.txt
+            build/ios15/ref/18.6/tbds
+            build/ios15/ref/18.6/have.txt
+            build/ios15/sdk.txt
+          key: ios15-refs-v1-${{ hashFiles('tweak/ios15/reference.py', 'scripts/modern/relink27/dsc.py', 'scripts/build_ios16_tbds.py') }}
+
+      - name: Extract dyld_shared_cache exports (iOS 15.6.1 arm64 & iOS 18.6.2 arm64e)
+        if: steps.cache-refs.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/dsc15 /tmp/dsc18
+          echo "=== Extracting iPhone 8 Plus iOS 15.6.1 (19G82) arm64 shared cache ==="
+          ipsw extract --dyld --dyld-arch arm64 --remote "$IOS15_IPSW" -o /tmp/dsc15
+          python3 tweak/ios15/reference.py 15.6 /tmp/dsc15
+          rm -rf /tmp/dsc15
+
+          echo "=== Extracting iOS 18.6.2 (22G100) arm64e shared cache ==="
+          ipsw extract --dyld --dyld-arch arm64e --remote "$IOS18_IPSW" -o /tmp/dsc18
+          python3 tweak/ios15/reference.py 18.6 /tmp/dsc18
+          rm -rf /tmp/dsc18
+
+      - name: Build iOS 15.6.1 compatibility library & companion dylibs
+        run: |
+          set -euo pipefail
+          python3 tweak/ios15/build_compat.py 15.6
+
+      - name: Build EncoreUIKit16 & widget-memory (minOS 15.0)
+        run: |
+          set -euo pipefail
+          python3 scripts/build_uikit.py
+          python3 scripts/build_widget_memory.py
+
+      - name: Build RootHide .deb package (dev.px86.encore-lite15)
+        env:
+          ENCORE_IOS15_TBDS: ${{ github.workspace }}/build/ios15/ref/15.6/tbds
+        run: |
+          set -euo pipefail
+          python3 tweak/build.py --ios15
+
+      - name: Verify final .deb binaries (arm64 + iOS minos <= 15.0)
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, tempfile, tarfile, lzma
+          from pathlib import Path
+
+          debs = sorted(Path('build/tweak').glob('dev.px86.encore-lite15_*_iphoneos-arm64e.deb'))
+          assert len(debs) == 1, f'Expected 1 deb, got {debs}'
+          deb = debs[0]
+          print('Inspecting:', deb, f'({deb.stat().st_size / 1e6:.2f} MB)')
+
+          with tempfile.TemporaryDirectory() as td:
+              td = Path(td)
+              subprocess.run(['ar', 'x', str(deb.resolve())], cwd=td, check=True)
+              ctrl_raw = lzma.decompress((td / 'control.tar.xz').read_bytes())
+              with tarfile.open(fileobj=__import__('io').BytesIO(ctrl_raw)) as tf:
+                  print('--- control ---')
+                  print(tf.extractfile('./control').read().decode())
+              data_raw = lzma.decompress((td / 'data.tar.xz').read_bytes())
+              out = td / 'data'
+              out.mkdir()
+              with tarfile.open(fileobj=__import__('io').BytesIO(data_raw)) as tf:
+                  tf.extractall(out)
+              checked = 0
+              for p in sorted(out.rglob('*')):
+                  if not p.is_file() or p.is_symlink():
+                      continue
+                  magic = p.read_bytes()[:4]
+                  if magic not in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca'):
+                      continue
+                  checked += 1
+                  archs = subprocess.check_output(['lipo', '-archs', str(p)], text=True).strip()
+                  assert 'arm64' in archs.split(), f'{p.relative_to(out)} lacks arm64: {archs}'
+                  ol = subprocess.check_output(['otool', '-arch', 'arm64', '-l', str(p)], text=True)
+                  m = re.search(r'platform\s+(?:2|IOS)\s+minos\s+(\d+)\.(\d+)', ol)
+                  assert m, f'{p.relative_to(out)} missing iOS LC_BUILD_VERSION'
+                  maj, mn = int(m.group(1)), int(m.group(2))
+                  assert (maj, mn) <= (15, 0), f'{p.relative_to(out)} has minos {maj}.{mn} > 15.0'
+                  print(f'  OK [{archs}] iOS {maj}.{mn}  {p.relative_to(out)}')
+              print(f'Verified {checked} Mach-O binaries in {deb.name}')
+          PY
+
+      - name: Upload .deb and build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: encore-lite15-roothide-deb
+          path: |
+            build/tweak/dev.px86.encore-lite15_*_iphoneos-arm64e.deb
+            build/ios15/ref/15.6/compat/left
+            build/ios15/ref/15.6/compat/exports
+          if-no-files-found: warn

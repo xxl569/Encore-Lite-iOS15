@@ -1,0 +1,20 @@
+.globl _$s7SwiftUI9UnitCurveV2eeoiySbAC_ACtFZ
+.set _$s7SwiftUI9UnitCurveV2eeoiySbAC_ACtFZ, _$s15EncoreUnitCurve03EncbC0V2eeoiySbAC_ACtFZ
+.globl _$s7SwiftUI9UnitCurveV5value2atS2d_tF
+.set _$s7SwiftUI9UnitCurveV5value2atS2d_tF, _$s15EncoreUnitCurve03EncbC0V5value2atS2d_tF
+.globl _$s7SwiftUI9UnitCurveV6bezier17startControlPoint03endgH0AcA0cH0V_AHtFZ
+.set _$s7SwiftUI9UnitCurveV6bezier17startControlPoint03endgH0AcA0cH0V_AHtFZ, _$s15EncoreUnitCurve03EncbC0V6bezier17startControlPoint03endgH0AC7SwiftUI0bH0V_AItFZ
+.globl _$s7SwiftUI9UnitCurveV6easeInACvgZ
+.set _$s7SwiftUI9UnitCurveV6easeInACvgZ, _$s15EncoreUnitCurve03EncbC0V6easeInACvgZ
+.globl _$s7SwiftUI9UnitCurveV6linearACvgZ
+.set _$s7SwiftUI9UnitCurveV6linearACvgZ, _$s15EncoreUnitCurve03EncbC0V6linearACvgZ
+.globl _$s7SwiftUI9UnitCurveV7easeOutACvgZ
+.set _$s7SwiftUI9UnitCurveV7easeOutACvgZ, _$s15EncoreUnitCurve03EncbC0V7easeOutACvgZ
+.globl _$s7SwiftUI9UnitCurveV7inverseACvg
+.set _$s7SwiftUI9UnitCurveV7inverseACvg, _$s15EncoreUnitCurve03EncbC0V7inverseACvg
+.globl _$s7SwiftUI9UnitCurveV9easeInOutACvgZ
+.set _$s7SwiftUI9UnitCurveV9easeInOutACvgZ, _$s15EncoreUnitCurve03EncbC0V9easeInOutACvgZ
+.globl _$s7SwiftUI9UnitCurveVMa
+.set _$s7SwiftUI9UnitCurveVMa, _$s15EncoreUnitCurve03EncbC0VMa
+.globl _$s7SwiftUI9UnitCurveVMn
+.set _$s7SwiftUI9UnitCurveVMn, _$s15EncoreUnitCurve03EncbC0VMn

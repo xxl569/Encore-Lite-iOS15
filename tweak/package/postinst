@@ -1,0 +1,25 @@
+#!@ROOT@/bin/sh
+# Load the new hooks into the installer and the App Store service, then start both jobs. Newer apps that are already
+# installed are adapted right away.
+PATH="@ROOT@/usr/bin:@ROOT@/bin:@ROOT@/usr/sbin:@ROOT@/sbin:$PATH"
+[ "$1" = configure ] || [ "$1" = triggered ] || exit 0
+mkdir -p @ROOT@/var/log
+# An app that failed three times is left alone. This version may do better.
+rm -f @STATE@/failures.plist @STATE@/network-allowed        # the second is of 0.5.3 and before
+# EncoreCellular is for iOS 15 and iOS 16: iOS 17 keeps its connection.
+case "$(uname -r)" in 21.*|22.*) more=CommCenter ;; *) more= ;; esac
+for name in installd appstored AppStore TestFlight $more installcoordinationd com.apple.MobileInstallationHelperService; do
+    killall -9 "$name" 2>/dev/null
+done
+for job in dev.encore.widget-memory dev.encore.patch; do
+    launchctl unload "@ROOT@/Library/LaunchDaemons/$job.plist" 2>/dev/null
+    launchctl load "@ROOT@/Library/LaunchDaemons/$job.plist"
+done
+# Put the Encore Lite control app on the Home Screen.
+uicache -p "@ROOT@/Applications/EncoreLite.app" 2>/dev/null || uicache -a 2>/dev/null
+# SpringBoard loads EncoreLaunch when it starts: have Sileo offer to restart it.
+if [ -n "$CYDIA" ]; then
+    set -- $CYDIA
+    [ "$2" = 1 ] && echo finish:restart >&"$1"
+fi
+exit 0

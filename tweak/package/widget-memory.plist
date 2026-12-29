@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- RootHide's folder is one of apps: without these iOS gives the job an app's sandbox, where it sees no other process. -->
+  <key>platform-application</key><true/>
+  <key>com.apple.private.security.no-container</key><true/>
+  <key>com.apple.private.security.no-sandbox</key><true/>
+</dict>
+</plist>

@@ -1,0 +1,14 @@
+Package: dev.px86.encore-lite15
+Name: Encore Lite (iOS 15)
+Version: 0.5.7-ios15.1
+Architecture: @ARCHITECTURE@
+Section: Tweaks
+Maintainer: px86 <68357832+px86-dev@users.noreply.github.com>
+Author: px86
+Depends: firmware (>= 15.0), ellekit (>= 1.2), ai.akemi.appsyncunified | xyz.cypwn.appsyncunified | net.angelxwind.appsyncunified | com.dao.appsyncunified, ldid, launchctl
+Conflicts: dev.px86.encore-lite, dev.px86.encore-lite17
+Replaces: dev.px86.encore-lite, dev.px86.encore-lite17
+Description: Run App Store apps that need iOS 16-18 on iOS 15 (RootHide / no-backup edition).
+ Get an app from the App Store as usual. Encore Lite lets your iPhone install it,
+ then adapts it on the phone so it opens, and removes original backups after patching
+ to save storage space. Not every app works.

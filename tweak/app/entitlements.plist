@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- WebKit's helper processes only start for an app on the container sandbox profile. An app in the jailbreak's /Applications on
+       rootless does not get it by itself: there the sandbox refused mach-lookup of com.apple.WebKit.WebContent. -->
+  <key>application-identifier</key>
+  <string>dev.px86.encorelite</string>
+  <key>seatbelt-profiles</key>
+  <array>
+    <string>container</string>
+  </array>
+  <key>platform-application</key>
+  <true/>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <key>com.apple.security.network.client</key>
+  <true/>
+  <!-- The daemon's root-owned logs and state, the kill switch in /var/tmp, adapted app Info.plists, and crash reports.
+       The sandbox compares real paths: /var is /private/var, and /var/jb leads to /private/preboot. RootHide keeps its /var in
+       a folder with a random name among the app groups. -->
+  <key>com.apple.security.exception.files.absolute-path.read-write</key>
+  <array>
+    <string>/private/var/tmp/</string>
+    <string>/var/log/</string>
+    <string>/private/var/log/</string>
+    <string>/var/lib/</string>
+    <string>/private/var/lib/</string>
+    <string>/var/root/Library/encore-lite/</string>
+    <string>/private/var/root/Library/encore-lite/</string>
+    <string>/var/jb/var/log/</string>
+    <string>/var/jb/var/lib/</string>
+  </array>
+  <key>com.apple.security.exception.files.absolute-path.read-only</key>
+  <array>
+    <string>/private/var/mobile/Containers/Shared/AppGroup/</string>
+    <string>/Applications/</string>
+    <string>/private/preboot/</string>
+    <string>/var/containers/Bundle/Application/</string>
+    <string>/private/var/containers/Bundle/Application/</string>
+    <string>/private/var/mobile/Library/Logs/CrashReporter/</string>
+    <string>/private/var/installd/Library/Logs/MobileInstallation/</string>
+  </array>
+  <!-- WebKit's out-of-process helpers and IOSurface, as used by other jailbreak apps signed as platform applications. -->
+  <key>com.apple.security.exception.mach-lookup.global-name</key>
+  <array>
+    <string>com.apple.WebKit.WebContent</string>
+    <string>com.apple.WebKit.Networking</string>
+    <string>com.apple.WebKit.GPU</string>
+    <string>com.apple.mobile.installd</string>
+    <string>com.apple.lsd.modifydb</string>
+    <string>com.apple.appstored.xpc</string>
+    <string>com.apple.appstored.xpc.updates</string>
+  </array>
+  <!-- Asking the App Store's daemon for a fresh list of updates (Apps You Can Update). -->
+  <key>com.apple.appstored.private</key>
+  <true/>
+  <key>com.apple.appstored.xpc.updates</key>
+  <true/>
+  <key>com.apple.itunesstored.private</key>
+  <true/>
+  <key>com.apple.private.appstored</key>
+  <array>
+    <string>Update</string>
+  </array>
+  <!-- Letting this app use Wi-Fi and mobile data (allowNetwork in EncoreLite.m). -->
+  <key>com.apple.CommCenter.fine-grained</key>
+  <array>
+    <string>data-allowed-write</string>
+  </array>
+  <!-- Installing what was downloaded (Install.m). -->
+  <key>com.apple.private.uninstall.deletion</key><true/>
+  <key>com.apple.private.mobileinstall.allowedSPI</key>
+  <array>
+    <string>Install</string>
+    <string>InstallForLaunchServices</string>
+    <string>InstallLocalProvisioned</string>
+    <string>Uninstall</string>
+    <string>UninstallForLaunchServices</string>
+  </array>
+  <key>com.apple.security.iokit-user-client-class</key>
+  <array>
+    <string>IOSurfaceRootUserClient</string>
+  </array>
+</dict>
+</plist>

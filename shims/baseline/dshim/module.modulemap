@@ -1,0 +1,4 @@
+module CDispatchShim {
+  header "shim.h"
+  export *
+}
