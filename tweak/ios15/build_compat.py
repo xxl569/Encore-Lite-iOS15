@@ -79,7 +79,7 @@ MODULES = [
     ('EncorePasskeys', ['missing/frameworks/Passkeys.swift'], 'AuthenticationServices', []),
     ('EncoreIntents', ['mobile/StoreKitTransactions.swift'], None, []),
     ('EncoreStoreAdditions', ['missing/uikit/StoreKitAdditions.swift'], None, []),
-    ('EncoreTraits17', ['../tweak/ios17/compat/Traits17.swift'], 'UIKit', []),
+    ('EncoreTraits15', ['../tweak/ios15/compat/Traits15.swift'], 'UIKit', ['-import-objc-header', str(HERE / 'compat/Traits15.h')]),
     ('EncoreLockedCamera', ['../tweak/ios17/compat/LockedCamera17.swift'], 'LockedCameraCapture', []),
     ('EncoreParameterDefaults', ['intents/ParameterDefaults.swift'], None, []),
     ('EncoreParameters', ['intents/Parameters.swift'], None, []),
@@ -225,7 +225,7 @@ CSOURCES = [
     'mobile/HealthTypes.m', 'missing/frameworks/VisionBridge.m', 'missing/runtime/ExecutorWitness.c',
     'mobile/OSVersion.m', 'mobile/UIKitSelectors.m', 'mobile/AppSelectorGaps.m',
     'older16/Immortal.c', 'older16/RetainRelease.s',
-    '../tweak/ios17/compat/WebCallback.m', '../tweak/ios17/compat/Traits17.m',
+    '../tweak/ios17/compat/WebCallback.m', 'missing/uikit/Traits.m',
     '../tweak/ios17/compat/SearchTab17.m', '../tweak/ios17/compat/Resolvers17.s',
     '../tweak/ios17/compat/StaticArrays17.c', '../tweak/ios17/compat/Descriptors17.s',
     '../tweak/ios17/compat/Finance17.c',
@@ -1035,7 +1035,7 @@ def main():
         if (
             s in wanted or s in sdk or s in exists18
             or s.startswith(('_$s11Observation', '_$s9SwiftData', '_$s18_SwiftData_SwiftUI', '_$s2os21OSAllocatedUnfairLock', '_$ss8Duration', '_$ss5Clock', '_$ss15ContinuousClock', '_$ss15SuspendingClock', '_$ss15InstantProtocol'))
-            or provided[s] in ('EncoreArraySpec15', 'EncoreClock15', 'EncoreOS15', 'EncoreFoundation15', 'missing/runtime/SmallEntries.s')
+            or provided[s] in ('EncoreArraySpec15', 'EncoreClock15', 'EncoreOS15', 'EncoreFoundation15', 'EncoreActivityKit15', 'EncoreTraits15', 'missing/runtime/SmallEntries.s')
         )
         and s not in have15
     )
