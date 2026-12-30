@@ -173,6 +173,9 @@ private final class _EncoreHostingContentView: UIView, UIContentView {
         if let h = host {
             h.rootView = view
             h.view.invalidateIntrinsicContentSize()
+            h.view.setNeedsLayout()
+            self.invalidateIntrinsicContentSize()
+            self.setNeedsLayout()
         } else {
             let h = UIHostingController(rootView: view)
             h.view.backgroundColor = .clear

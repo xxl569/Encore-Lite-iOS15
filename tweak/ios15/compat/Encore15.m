@@ -2,6 +2,7 @@
 // 所有方法均通过 class_addMethod 注册，绝不覆盖系统原生实现。
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#include <math.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <os/lock.h>
@@ -9,6 +10,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <unistd.h>
 
 // iOS 16+ HealthKit 新增跑步与潜水指标标识符常量（避免高版本 App 强链接崩溃）
 __attribute__((visibility("default"), used)) NSString *const HKQuantityTypeIdentifierRunningGroundContactTime = @"HKQuantityTypeIdentifierRunningGroundContactTime";
@@ -134,10 +137,21 @@ static void encore15_add_assoc_double(Class cls, const char *getterName, const c
 static const void *kEncore15TLMKey = &kEncore15TLMKey;
 static const void *kEncore15TCSKey = &kEncore15TCSKey;
 static const void *kEncore15TCSTextViewsKey = &kEncore15TCSTextViewsKey;
+static const void *kEncore15TLMTextViewsKey = &kEncore15TLMTextViewsKey;
+static const void *kEncore15CVPendingIPsKey = &kEncore15CVPendingIPsKey;
+static const void *kEncore15CVScheduledKey = &kEncore15CVScheduledKey;
 static os_unfair_lock gEncore15TextLock = OS_UNFAIR_LOCK_INIT;
 typedef id __attribute__((ns_returns_retained)) (*encore15_tv_init_fn)(id __attribute__((ns_consumed)), SEL, CGRect, NSTextContainer *);
 static encore15_tv_init_fn gEncore15OrigTVInit = NULL;
+static void (*gEncore15OrigTVSetAttr)(id, SEL, NSAttributedString *) = NULL;
 static void (*gEncore15OrigTCSSetAttr)(id, SEL, NSAttributedString *) = NULL;
+static void (*gEncore15OrigTCSSetTextStorage)(id, SEL, id) = NULL;
+static void (*gEncore15OrigTCSPerformEdit)(id, SEL, void (^)(void)) = NULL;
+static void (*gEncore15OrigTLMAddRenderAttr)(id, SEL, id, id, id) = NULL;
+static void (*gEncore15OrigTLMRemoveRenderAttr)(id, SEL, id, id) = NULL;
+static void (*gEncore15OrigTLMSetRenderAttrs)(id, SEL, id, id) = NULL;
+static void (*gEncore15OrigTLMInvalidateRange)(id, SEL, id) = NULL;
+static void (*gEncore15OrigCVReconfigure)(id, SEL, NSArray<NSIndexPath *> *) = NULL;
 static void (*gEncore15OrigSheetSetDetents)(id, SEL, NSArray *) = NULL;
 static void (*gEncore15OrigSheetSetSelectedDetent)(id, SEL, NSString *) = NULL;
 static void (*gEncore15OrigSheetSetLargestUndimmed)(id, SEL, NSString *) = NULL;
@@ -237,25 +251,219 @@ static void encore15_sheet_setLargestUndimmedDetentIdentifier(id self, SEL _cmd,
     gEncore15OrigSheetSetLargestUndimmed(self, _cmd, encore15_sanitize_sheet_detent_id(self, ident));
 }
 
-static void encore15_register_tv_for_tcs(id tcs, UITextView *tv) {
-    if (!tcs || !tv) return;
+static void encore15_register_tv_for_owner(id owner, const void *key, UITextView *tv) {
+    if (!owner || !tv) return;
     os_unfair_lock_lock(&gEncore15TextLock);
-    NSHashTable *table = objc_getAssociatedObject(tcs, kEncore15TCSTextViewsKey);
+    NSHashTable *table = objc_getAssociatedObject(owner, key);
     if (!table) {
         table = [NSHashTable weakObjectsHashTable];
-        objc_setAssociatedObject(tcs, kEncore15TCSTextViewsKey, table, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(owner, key, table, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     [table addObject:tv];
     os_unfair_lock_unlock(&gEncore15TextLock);
 }
 
-static NSArray<UITextView *> *encore15_copy_tvs_for_tcs(id tcs) {
-    if (!tcs) return nil;
+static NSArray<UITextView *> *encore15_copy_tvs_for_owner(id owner, const void *key) {
+    if (!owner) return nil;
     os_unfair_lock_lock(&gEncore15TextLock);
-    NSHashTable *table = objc_getAssociatedObject(tcs, kEncore15TCSTextViewsKey);
+    NSHashTable *table = objc_getAssociatedObject(owner, key);
     NSArray<UITextView *> *snapshot = table ? table.allObjects : nil;
     os_unfair_lock_unlock(&gEncore15TextLock);
     return snapshot;
+}
+
+static void encore15_register_tv_for_tcs(id tcs, UITextView *tv) {
+    encore15_register_tv_for_owner(tcs, kEncore15TCSTextViewsKey, tv);
+}
+
+static void encore15_register_tv_for_tlm(id tlm, UITextView *tv) {
+    encore15_register_tv_for_owner(tlm, kEncore15TLMTextViewsKey, tv);
+}
+
+static void encore15_stream_diag_log(NSString *line) {
+    static int sCount = 0;
+    if (sCount >= 60) return;
+    NSString *flag = [NSTemporaryDirectory() stringByAppendingPathComponent:@"encore-log-layout"];
+    if (access(flag.fileSystemRepresentation, F_OK) != 0) return;
+    sCount++;
+    NSString *logPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"encore_layout.log"];
+    FILE *f = fopen(logPath.fileSystemRepresentation, "a");
+    if (!f) return;
+    fprintf(f, "%s\n", line.UTF8String);
+    fclose(f);
+}
+
+static void encore15_mark_textviews_in_subtree(UIView *view, int depth) {
+    if (!view || depth > 8) return;
+    if ([view isKindOfClass:[UITextView class]]) {
+        UITextView *tv = (UITextView *)view;
+        if (!tv.scrollEnabled) {
+            [tv invalidateIntrinsicContentSize];
+        }
+        [tv setNeedsLayout];
+        [tv setNeedsDisplay];
+        return;
+    }
+    for (UIView *sub in view.subviews) {
+        encore15_mark_textviews_in_subtree(sub, depth + 1);
+    }
+}
+
+static void encore15_schedule_cv_self_sizing(UICollectionView *cv, NSArray<NSIndexPath *> *indexPaths) {
+    if (!cv || indexPaths.count == 0 || !cv.window) return;
+    NSMutableSet<NSIndexPath *> *pending = objc_getAssociatedObject(cv, kEncore15CVPendingIPsKey);
+    if (!pending) {
+        pending = [NSMutableSet set];
+        objc_setAssociatedObject(cv, kEncore15CVPendingIPsKey, pending, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (NSIndexPath *ip in indexPaths) {
+        if ([ip isKindOfClass:[NSIndexPath class]]) {
+            [pending addObject:ip];
+        }
+    }
+    NSNumber *scheduled = objc_getAssociatedObject(cv, kEncore15CVScheduledKey);
+    if (scheduled.boolValue) return;
+    objc_setAssociatedObject(cv, kEncore15CVScheduledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UICollectionView *weakCV = cv;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UICollectionView *strongCV = weakCV;
+        if (!strongCV) return;
+        objc_setAssociatedObject(strongCV, kEncore15CVScheduledKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSMutableSet<NSIndexPath *> *set = objc_getAssociatedObject(strongCV, kEncore15CVPendingIPsKey);
+        if (set.count == 0 || !strongCV.window) {
+            [set removeAllObjects];
+            return;
+        }
+        NSArray<NSIndexPath *> *allIPs = set.allObjects;
+        [set removeAllObjects];
+        NSInteger sections = strongCV.numberOfSections;
+        NSMutableArray<NSIndexPath *> *valid = [NSMutableArray arrayWithCapacity:allIPs.count];
+        for (NSIndexPath *ip in allIPs) {
+            if (ip.section >= 0 && ip.section < sections &&
+                ip.item >= 0 && ip.item < [strongCV numberOfItemsInSection:ip.section]) {
+                [valid addObject:ip];
+                UICollectionViewCell *cell = [strongCV cellForItemAtIndexPath:ip];
+                if (cell) {
+                    encore15_mark_textviews_in_subtree(cell.contentView, 0);
+                    [cell.contentView setNeedsLayout];
+                    [cell setNeedsLayout];
+                }
+            }
+        }
+        if (valid.count == 0) return;
+        UICollectionViewLayout *layout = strongCV.collectionViewLayout;
+        if (layout) {
+            Class ctxCls = [[layout class] invalidationContextClass];
+            if (ctxCls) {
+                UICollectionViewLayoutInvalidationContext *ctx = [[ctxCls alloc] init];
+                if ([ctx respondsToSelector:@selector(invalidateItemsAtIndexPaths:)]) {
+                    @try {
+                        [ctx invalidateItemsAtIndexPaths:valid];
+                        [layout invalidateLayoutWithContext:ctx];
+                    } @catch (NSException *ex) { (void)ex; }
+                }
+            }
+        }
+        [strongCV setNeedsLayout];
+    });
+}
+
+static void encore15_notify_tv_height_change(UITextView *tv, BOOL forceSelfSizing) {
+    if (!tv || ![NSThread isMainThread] || !tv.window) return;
+    [tv setNeedsDisplay];
+    if (tv.scrollEnabled) return;
+    CGFloat w = tv.bounds.size.width;
+    BOOL heightChanged = forceSelfSizing;
+    CGFloat fitH = tv.bounds.size.height;
+    if (w > 10.0) {
+        if (tv.layoutManager && tv.textContainer) {
+            @try {
+                [tv.layoutManager ensureLayoutForTextContainer:tv.textContainer];
+            } @catch (NSException *ex) { (void)ex; }
+        }
+        CGSize fit = [tv sizeThatFits:CGSizeMake(w, 10000.0)];
+        if (isfinite(fit.height)) {
+            fitH = fit.height;
+            if (fabs(fitH - tv.bounds.size.height) > 2.0) {
+                heightChanged = YES;
+            }
+        }
+    }
+    if (!heightChanged) return;
+    [tv invalidateIntrinsicContentSize];
+    [tv setNeedsLayout];
+    UICollectionViewCell *cell = nil;
+    UICollectionView *cv = nil;
+    UIView *cur = tv.superview;
+    for (int depth = 0; cur && depth < 14; depth++, cur = cur.superview) {
+        if (!cell && [cur isKindOfClass:[UICollectionViewCell class]]) {
+            cell = (UICollectionViewCell *)cur;
+        } else if ([cur isKindOfClass:[UICollectionView class]]) {
+            cv = (UICollectionView *)cur;
+            break;
+        }
+    }
+    if (cell && cv) {
+        NSIndexPath *ip = [cv indexPathForCell:cell];
+        if (ip) {
+            encore15_stream_diag_log([NSString stringWithFormat:@"[StreamTV] cls=%@ len=%lu oldH=%.1f fitH=%.1f ip=%ld-%ld",
+                NSStringFromClass(tv.class), (unsigned long)tv.attributedText.length, tv.bounds.size.height, fitH, (long)ip.section, (long)ip.item]);
+            encore15_schedule_cv_self_sizing(cv, @[ip]);
+        }
+    }
+}
+
+static void encore15_sync_tcs_to_views(id tcs, NSAttributedString *explicitAttr, const char *tag) {
+    NSArray<UITextView *> *views = encore15_copy_tvs_for_owner(tcs, kEncore15TCSTextViewsKey);
+    if (views.count == 0) return;
+    SEL tsSel = sel_registerName("textStorage");
+    id currentTS = [tcs respondsToSelector:tsSel] ? ((id (*)(id, SEL))objc_msgSend)(tcs, tsSel) : nil;
+    NSAttributedString *srcAttr = explicitAttr;
+    if (!srcAttr) {
+        SEL attrSel = sel_registerName("attributedString");
+        if ([tcs respondsToSelector:attrSel]) {
+            srcAttr = ((id (*)(id, SEL))objc_msgSend)(tcs, attrSel);
+        }
+        if (!srcAttr && [currentTS isKindOfClass:[NSAttributedString class]]) {
+            srcAttr = (NSAttributedString *)currentTS;
+        }
+    }
+    NSAttributedString *snapshot = srcAttr ? [srcAttr copy] : nil;
+    encore15_stream_diag_log([NSString stringWithFormat:@"[StreamTCS:%s] views=%lu len=%lu",
+        tag ?: "sync", (unsigned long)views.count, (unsigned long)snapshot.length]);
+    void (^applyAll)(void) = ^{
+        static BOOL inSync = NO;
+        if (inSync) return;
+        inSync = YES;
+        @try {
+            for (UITextView *tv in views) {
+                if (snapshot && tv.textStorage && tv.textStorage != currentTS) {
+                    if (![tv.textStorage isEqualToAttributedString:snapshot]) {
+                        [tv.textStorage setAttributedString:snapshot];
+                    }
+                }
+                encore15_notify_tv_height_change(tv, NO);
+            }
+        } @finally {
+            inSync = NO;
+        }
+    };
+    if ([NSThread isMainThread]) applyAll();
+    else dispatch_async(dispatch_get_main_queue(), applyAll);
+}
+
+static void encore15_nudge_tlm_views(id tlm, const char *tag) {
+    NSArray<UITextView *> *views = encore15_copy_tvs_for_owner(tlm, kEncore15TLMTextViewsKey);
+    if (views.count == 0) return;
+    encore15_stream_diag_log([NSString stringWithFormat:@"[StreamTLM:%s] views=%lu", tag ?: "nudge", (unsigned long)views.count]);
+    void (^nudge)(void) = ^{
+        for (UITextView *tv in views) {
+            [tv setNeedsDisplay];
+            encore15_notify_tv_height_change(tv, NO);
+        }
+    };
+    if ([NSThread isMainThread]) nudge();
+    else dispatch_async(dispatch_get_main_queue(), nudge);
 }
 
 static id encore15_ensure_lazy_tk2(UITextView *tv, BOOL wantTCS) {
@@ -288,6 +496,7 @@ static id encore15_ensure_lazy_tk2(UITextView *tv, BOOL wantTCS) {
             }
             objc_setAssociatedObject(tv, kEncore15TLMKey, tlm, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(tv, kEncore15TCSKey, tcs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            encore15_register_tv_for_tlm(tlm, tv);
             encore15_register_tv_for_tcs(tcs, tv);
         }
     }
@@ -357,7 +566,10 @@ static id __attribute__((ns_returns_retained)) encore15_tv_initWithFrame_textCon
     }
     UITextView *res = gEncore15OrigTVInit(self, _cmd, frame, effectiveContainer);
     if (res && (savedTLM || savedTCS)) {
-        if (savedTLM) objc_setAssociatedObject(res, kEncore15TLMKey, savedTLM, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (savedTLM) {
+            objc_setAssociatedObject(res, kEncore15TLMKey, savedTLM, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            encore15_register_tv_for_tlm(savedTLM, res);
+        }
         if (savedTCS) {
             objc_setAssociatedObject(res, kEncore15TCSKey, savedTCS, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             encore15_register_tv_for_tcs(savedTCS, res);
@@ -366,24 +578,79 @@ static id __attribute__((ns_returns_retained)) encore15_tv_initWithFrame_textCon
     return res;
 }
 
+static void encore15_tv_setAttributedText(UITextView *self, SEL _cmd, NSAttributedString *attr) {
+    if (gEncore15OrigTVSetAttr) {
+        gEncore15OrigTVSetAttr(self, _cmd, attr);
+    }
+    static BOOL inSetAttr = NO;
+    if (inSetAttr || ![NSThread isMainThread]) return;
+    inSetAttr = YES;
+    @try {
+        encore15_notify_tv_height_change(self, NO);
+    } @finally {
+        inSetAttr = NO;
+    }
+}
+
 static void encore15_tcs_setAttributedString(id self, SEL _cmd, NSAttributedString *attr) {
     if (gEncore15OrigTCSSetAttr) {
         gEncore15OrigTCSSetAttr(self, _cmd, attr);
     }
-    NSArray<UITextView *> *views = encore15_copy_tvs_for_tcs(self);
-    if (views.count == 0) return;
-    SEL tsSel = sel_registerName("textStorage");
-    id currentTS = [self respondsToSelector:tsSel] ? ((id (*)(id, SEL))objc_msgSend)(self, tsSel) : nil;
-    NSAttributedString *snapshot = attr ? [attr copy] : [[NSAttributedString alloc] init];
-    for (UITextView *tv in views) {
-        if (tv.textStorage == currentTS) continue;
-        void (^syncBlock)(void) = ^{
-            if (tv.textStorage != currentTS) {
-                [tv.textStorage setAttributedString:snapshot];
-            }
-        };
-        if ([NSThread isMainThread]) syncBlock();
-        else dispatch_async(dispatch_get_main_queue(), syncBlock);
+    encore15_sync_tcs_to_views(self, attr, "setAttr");
+}
+
+static void encore15_tcs_setTextStorage(id self, SEL _cmd, id ts) {
+    if (gEncore15OrigTCSSetTextStorage) {
+        gEncore15OrigTCSSetTextStorage(self, _cmd, ts);
+    }
+    encore15_sync_tcs_to_views(self, nil, "setTS");
+}
+
+static void encore15_tcs_performEditingTransaction(id self, SEL _cmd, void (^transaction)(void)) {
+    if (gEncore15OrigTCSPerformEdit) {
+        gEncore15OrigTCSPerformEdit(self, _cmd, transaction);
+    } else if (transaction) {
+        transaction();
+    }
+    encore15_sync_tcs_to_views(self, nil, "editTx");
+}
+
+static void encore15_tlm_addRenderAttr(id self, SEL _cmd, id name, id value, id range) {
+    if (gEncore15OrigTLMAddRenderAttr) {
+        gEncore15OrigTLMAddRenderAttr(self, _cmd, name, value, range);
+    }
+    encore15_nudge_tlm_views(self, "addRender");
+}
+
+static void encore15_tlm_removeRenderAttr(id self, SEL _cmd, id name, id range) {
+    if (gEncore15OrigTLMRemoveRenderAttr) {
+        gEncore15OrigTLMRemoveRenderAttr(self, _cmd, name, range);
+    }
+    encore15_nudge_tlm_views(self, "rmRender");
+}
+
+static void encore15_tlm_setRenderAttrs(id self, SEL _cmd, id attrs, id range) {
+    if (gEncore15OrigTLMSetRenderAttrs) {
+        gEncore15OrigTLMSetRenderAttrs(self, _cmd, attrs, range);
+    }
+    encore15_nudge_tlm_views(self, "setRender");
+}
+
+static void encore15_tlm_invalidateLayoutForRange(id self, SEL _cmd, id range) {
+    if (gEncore15OrigTLMInvalidateRange) {
+        gEncore15OrigTLMInvalidateRange(self, _cmd, range);
+    }
+    encore15_nudge_tlm_views(self, "invalRange");
+}
+
+static void encore15_cv_reconfigureItemsAtIndexPaths(UICollectionView *self, SEL _cmd, NSArray<NSIndexPath *> *indexPaths) {
+    if (gEncore15OrigCVReconfigure) {
+        gEncore15OrigCVReconfigure(self, _cmd, indexPaths);
+    }
+    if (indexPaths.count > 0 && [NSThread isMainThread] && self.window) {
+        encore15_stream_diag_log([NSString stringWithFormat:@"[StreamCV] reconfigure count=%lu first=%ld-%ld",
+            (unsigned long)indexPaths.count, (long)indexPaths.firstObject.section, (long)indexPaths.firstObject.item]);
+        encore15_schedule_cv_self_sizing(self, indexPaths);
     }
 }
 
@@ -402,8 +669,19 @@ static void encore15_install_textkit2_bridge(void) {
     dispatch_once(&once, ^{
         Method initM = class_getInstanceMethod([UITextView class], @selector(initWithFrame:textContainer:));
         if (initM) {
-            gEncore15OrigTVInit = (encore15_tv_init_fn)method_getImplementation(initM);
-            method_setImplementation(initM, (IMP)encore15_tv_initWithFrame_textContainer);
+            IMP orig = method_getImplementation(initM);
+            if (orig && orig != (IMP)encore15_tv_initWithFrame_textContainer) {
+                gEncore15OrigTVInit = (encore15_tv_init_fn)orig;
+                method_setImplementation(initM, (IMP)encore15_tv_initWithFrame_textContainer);
+            }
+        }
+        Method setTvAttrM = class_getInstanceMethod([UITextView class], @selector(setAttributedText:));
+        if (setTvAttrM) {
+            IMP orig = method_getImplementation(setTvAttrM);
+            if (orig && orig != (IMP)encore15_tv_setAttributedText) {
+                gEncore15OrigTVSetAttr = (void (*)(id, SEL, NSAttributedString *))orig;
+                method_setImplementation(setTvAttrM, (IMP)encore15_tv_setAttributedText);
+            }
         }
         SEL initUsingSel = sel_registerName("initUsingTextLayoutManager:");
         if (!class_getInstanceMethod([UITextView class], initUsingSel)) {
@@ -413,8 +691,70 @@ static void encore15_install_textkit2_bridge(void) {
         if (tcsCls) {
             Method setAttrM = class_getInstanceMethod(tcsCls, sel_registerName("setAttributedString:"));
             if (setAttrM) {
-                gEncore15OrigTCSSetAttr = (void (*)(id, SEL, NSAttributedString *))method_getImplementation(setAttrM);
-                method_setImplementation(setAttrM, (IMP)encore15_tcs_setAttributedString);
+                IMP orig = method_getImplementation(setAttrM);
+                if (orig && orig != (IMP)encore15_tcs_setAttributedString) {
+                    gEncore15OrigTCSSetAttr = (void (*)(id, SEL, NSAttributedString *))orig;
+                    method_setImplementation(setAttrM, (IMP)encore15_tcs_setAttributedString);
+                }
+            }
+            Method setTSM = class_getInstanceMethod(tcsCls, sel_registerName("setTextStorage:"));
+            if (setTSM) {
+                IMP orig = method_getImplementation(setTSM);
+                if (orig && orig != (IMP)encore15_tcs_setTextStorage) {
+                    gEncore15OrigTCSSetTextStorage = (void (*)(id, SEL, id))orig;
+                    method_setImplementation(setTSM, (IMP)encore15_tcs_setTextStorage);
+                }
+            }
+            Method editM = class_getInstanceMethod(tcsCls, sel_registerName("performEditingTransactionUsingBlock:"));
+            if (editM) {
+                IMP orig = method_getImplementation(editM);
+                if (orig && orig != (IMP)encore15_tcs_performEditingTransaction) {
+                    gEncore15OrigTCSPerformEdit = (void (*)(id, SEL, void (^)(void)))orig;
+                    method_setImplementation(editM, (IMP)encore15_tcs_performEditingTransaction);
+                }
+            }
+        }
+        Class tlmCls = objc_getClass("NSTextLayoutManager");
+        if (tlmCls) {
+            Method addRM = class_getInstanceMethod(tlmCls, sel_registerName("addRenderingAttribute:value:forTextRange:"));
+            if (addRM) {
+                IMP orig = method_getImplementation(addRM);
+                if (orig && orig != (IMP)encore15_tlm_addRenderAttr) {
+                    gEncore15OrigTLMAddRenderAttr = (void (*)(id, SEL, id, id, id))orig;
+                    method_setImplementation(addRM, (IMP)encore15_tlm_addRenderAttr);
+                }
+            }
+            Method rmRM = class_getInstanceMethod(tlmCls, sel_registerName("removeRenderingAttribute:forTextRange:"));
+            if (rmRM) {
+                IMP orig = method_getImplementation(rmRM);
+                if (orig && orig != (IMP)encore15_tlm_removeRenderAttr) {
+                    gEncore15OrigTLMRemoveRenderAttr = (void (*)(id, SEL, id, id))orig;
+                    method_setImplementation(rmRM, (IMP)encore15_tlm_removeRenderAttr);
+                }
+            }
+            Method setRM = class_getInstanceMethod(tlmCls, sel_registerName("setRenderingAttributes:forTextRange:"));
+            if (setRM) {
+                IMP orig = method_getImplementation(setRM);
+                if (orig && orig != (IMP)encore15_tlm_setRenderAttrs) {
+                    gEncore15OrigTLMSetRenderAttrs = (void (*)(id, SEL, id, id))orig;
+                    method_setImplementation(setRM, (IMP)encore15_tlm_setRenderAttrs);
+                }
+            }
+            Method invM = class_getInstanceMethod(tlmCls, sel_registerName("invalidateLayoutForRange:"));
+            if (invM) {
+                IMP orig = method_getImplementation(invM);
+                if (orig && orig != (IMP)encore15_tlm_invalidateLayoutForRange) {
+                    gEncore15OrigTLMInvalidateRange = (void (*)(id, SEL, id))orig;
+                    method_setImplementation(invM, (IMP)encore15_tlm_invalidateLayoutForRange);
+                }
+            }
+        }
+        Method reconfM = class_getInstanceMethod([UICollectionView class], sel_registerName("reconfigureItemsAtIndexPaths:"));
+        if (reconfM) {
+            IMP orig = method_getImplementation(reconfM);
+            if (orig && orig != (IMP)encore15_cv_reconfigureItemsAtIndexPaths) {
+                gEncore15OrigCVReconfigure = (void (*)(id, SEL, NSArray<NSIndexPath *> *))orig;
+                method_setImplementation(reconfM, (IMP)encore15_cv_reconfigureItemsAtIndexPaths);
             }
         }
     });
