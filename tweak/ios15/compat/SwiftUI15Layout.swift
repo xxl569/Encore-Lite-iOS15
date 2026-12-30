@@ -2,6 +2,7 @@
 // 编译参数：-module-name EncoreLayout15 -Xfrontend -module-abi-name SwiftUI
 import Foundation
 import SwiftUI
+import UIKit
 
 private let _encoreLayoutLogEnabled: Bool = {
     let fm = FileManager.default
@@ -9,9 +10,54 @@ private let _encoreLayoutLogEnabled: Bool = {
         || fm.fileExists(atPath: "/private/var/tmp/encore-log-layout")
 }()
 private var _encoreLayoutLogCount: Int = 0
+private var _encoreLayoutTreeDumpCount: Int = 0
 private func _encoreInt(_ v: CGFloat) -> Int {
     guard v.isFinite, abs(v) <= _encoreMaxDim else { return -999 }
     return Int(v.rounded())
+}
+
+private func _encoreRectStr(_ r: CGRect) -> String {
+    "(\(_encoreInt(r.origin.x)),\(_encoreInt(r.origin.y)),\(_encoreInt(r.size.width))x\(_encoreInt(r.size.height)))"
+}
+
+private func _encoreDumpPlateTree(_ view: UIView, depth: Int, insidePlate: Bool, lines: inout [String]) {
+    if lines.count >= 80 || depth > 24 { return }
+    let cls = String(describing: type(of: view))
+    let match = insidePlate || cls.contains("LiveInputPlate") || cls.contains("PlateSurface") || cls.contains("PlateButton")
+    if match {
+        let indent = String(repeating: " ", count: Swift.min(depth, 16))
+        let g = view.convert(view.bounds, to: nil)
+        lines.append("\(indent)\(cls) f=\(_encoreRectStr(view.frame)) g=\(_encoreRectStr(g)) clip=\(view.clipsToBounds ? 1 : 0)")
+    }
+    for sub in view.subviews {
+        _encoreDumpPlateTree(sub, depth: depth + 1, insidePlate: match, lines: &lines)
+    }
+}
+
+@inline(__always)
+private func _encoreProbeHost(_ box: _EncoreDimsBox, _ rect: CGRect) -> Color {
+    if _encoreLayoutLogEnabled { box.hostGlobal = rect }
+    return Color.clear
+}
+
+@inline(__always)
+private func _encoreProbeChild(_ box: _EncoreDimsBox, _ idx: Int, _ rect: CGRect) -> Color {
+    if _encoreLayoutLogEnabled { box.childGlobals[idx] = rect }
+    return Color.clear
+}
+
+private func _encoreMaybeDumpPlateTree(tag: String) {
+    guard _encoreLayoutLogEnabled, _encoreLayoutTreeDumpCount < 4, Thread.isMainThread else { return }
+    _encoreLayoutTreeDumpCount += 1
+    var lines: [String] = ["--- TREE DUMP #\(_encoreLayoutTreeDumpCount) (\(tag)) ---"]
+    for scene in UIApplication.shared.connectedScenes {
+        if let ws = scene as? UIWindowScene {
+            for win in ws.windows where !win.isHidden {
+                _encoreDumpPlateTree(win, depth: 0, insidePlate: false, lines: &lines)
+            }
+        }
+    }
+    _encoreLogLayout(lines.joined(separator: "\n"))
 }
 
 private func _encoreLogLayout(_ msg: @autoclosure () -> String) {
@@ -81,6 +127,8 @@ internal final class _EncoreLayoutPlacementBox {
 internal final class _EncoreDimsBox: @unchecked Sendable {
     var byIndex: [Int: ViewDimensions] = [:]
     var lastAny: ViewDimensions?
+    var hostGlobal: CGRect = .zero
+    var childGlobals: [Int: CGRect] = [:]
 }
 
 private func _encoreAlignment(for anchor: UnitPoint) -> Alignment {
@@ -546,7 +594,16 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
                     }
                     return "\(i):NONE"
                 }.joined(separator: " ")
-                _encoreLogLayout("[\(typeName)] propW=\(effectiveProposedW.map { _encoreInt($0) } ?? -1) flex=\(flexibleW ? 1 : 0) fit=(\(_encoreInt(fit.width))x\(_encoreInt(fit.height))) bnd=(\(_encoreInt(boundsW))x\(_encoreInt(boundsH))) kids=[\(szStr)] place=[\(plStr)]")
+                let gStr = (0..<count).compactMap { i -> String? in
+                    guard let gr = dimsBox.childGlobals[i] else { return nil }
+                    return "\(i):\(_encoreRectStr(gr))"
+                }.joined(separator: " ")
+                _encoreLogLayout("[\(typeName)] propW=\(effectiveProposedW.map { _encoreInt($0) } ?? -1) flex=\(flexibleW ? 1 : 0) fit=(\(_encoreInt(fit.width))x\(_encoreInt(fit.height))) bnd=(\(_encoreInt(boundsW))x\(_encoreInt(boundsH))) hostG=\(_encoreRectStr(dimsBox.hostGlobal)) kids=[\(szStr)] place=[\(plStr)] kG=[\(gStr)]")
+                if typeName.contains("LiveInputPlateContentLayout") && (_encoreLayoutLogCount == 7 || _encoreLayoutLogCount == 19 || _encoreLayoutLogCount == 24) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        _encoreMaybeDumpPlateTree(tag: "count=\(_encoreLayoutLogCount) propW=\(effectiveProposedW.map { _encoreInt($0) } ?? -1)")
+                    }
+                }
             }
         }
         return _LayoutResult(containerSize: containerSize, bounds: bounds, placements: box.placements, isFlexibleWidth: flexibleW)
@@ -566,7 +623,8 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
                 )
                 .background(
                     GeometryReader { g in
-                        Color.clear.preference(key: _EncoreProposedWidthKey.self, value: g.size.width)
+                        _encoreProbeHost(cacheBox, g.frame(in: .global))
+                            .preference(key: _EncoreProposedWidthKey.self, value: g.size.width)
                     }
                 )
             if let cs = result.containerSize, cs.width > 0, cs.height > 0 {
@@ -598,7 +656,8 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
                     }
                     .background(
                         GeometryReader { g in
-                            Color.clear.preference(key: _EncoreChildSizeKey.self, value: [idx: g.size])
+                            _encoreProbeChild(cacheBox, idx, g.frame(in: .global))
+                                .preference(key: _EncoreChildSizeKey.self, value: [idx: g.size])
                         }
                     )
                     .frame(
