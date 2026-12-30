@@ -55,6 +55,9 @@ internal final class _EncoreLayoutPlacementBox {
 internal final class _EncoreDimsBox: @unchecked Sendable {
     var byIndex: [Int: ViewDimensions] = [:]
     var lastAny: ViewDimensions?
+    var cachedFlexPropW: CGFloat = -1
+    var cachedFlexCount: Int = -1
+    var cachedFlexW: Bool = true
 }
 
 private func _encoreAlignment(for anchor: UnitPoint) -> Alignment {
@@ -497,6 +500,9 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
             if validH == nil && vw >= epw - 1.0 {
                 // 全屏叠加层（如 LiveInputOverlayStackLayout）省略第二次 .unspecified 测量，降低语音高频重排开销
                 flexibleW = true
+            } else if dimsBox.cachedFlexCount == count && abs(dimsBox.cachedFlexPropW - epw) < 0.5 && vw >= epw - 1.0 {
+                // 语音底部波形胶囊等满宽容器在相同宽度与子视图数下复用弹性判定，避免 60Hz 音频帧重复二次测量
+                flexibleW = dimsBox.cachedFlexW
             } else {
                 let fitIdeal = layout.sizeThatFits(proposal: .unspecified, subviews: subviews, cache: &cache)
                 let idealW = _encorePositiveDim(fitIdeal.width)
@@ -505,6 +511,9 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
                 } else {
                     flexibleW = vw >= epw - 1.0
                 }
+                dimsBox.cachedFlexPropW = epw
+                dimsBox.cachedFlexCount = count
+                dimsBox.cachedFlexW = flexibleW
             }
         } else {
             flexibleW = effectiveProposedW == nil

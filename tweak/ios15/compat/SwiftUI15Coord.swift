@@ -181,9 +181,17 @@ private final class _EncoreHostingContentView: UIView, UIContentView {
             w = UIScreen.main.bounds.width
         }
         guard let h = host else { return CGSize(width: w, height: 0) }
-        let fit = h.sizeThatFits(in: CGSize(width: w, height: 10_000))
-        let outW = (fit.width.isFinite && fit.width > 0) ? min(fit.width, w) : w
-        let outH = (fit.height.isFinite && fit.height > 0) ? min(fit.height, 10_000) : 0
+        var fit = h.sizeThatFits(in: CGSize(width: w, height: 10_000))
+        if !fit.height.isFinite || fit.height >= 9_990 {
+            let compressed = h.sizeThatFits(in: CGSize(width: w, height: 0))
+            if compressed.height.isFinite && compressed.height > 0 && compressed.height < 9_990 {
+                fit = compressed
+            } else {
+                fit.height = (bounds.height.isFinite && bounds.height > 1 && bounds.height < 9_990) ? bounds.height : 44
+            }
+        }
+        let outW = (fit.width.isFinite && fit.width > 0 && fit.width < 9_990) ? min(fit.width, w) : w
+        let outH = (fit.height.isFinite && fit.height > 0 && fit.height < 9_990) ? fit.height : 0
         return CGSize(width: outW, height: outH)
     }
 

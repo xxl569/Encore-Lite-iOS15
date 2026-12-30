@@ -143,7 +143,11 @@ static const void *kEncore15TVBaseColorKey = &kEncore15TVBaseColorKey;
 static const void *kEncore15CVPendingIPsKey = &kEncore15CVPendingIPsKey;
 static const void *kEncore15CVScheduledKey = &kEncore15CVScheduledKey;
 static const void *kEncore15CellLastFitKey = &kEncore15CellLastFitKey;
-static const void *kEncore15CVDiagPendingKey = &kEncore15CVDiagPendingKey;
+static const void *kEncore15TVPendingRenderOpsKey = &kEncore15TVPendingRenderOpsKey;
+static const void *kEncore15TVRenderScheduledKey = &kEncore15TVRenderScheduledKey;
+static const void *kEncore15TVNudgeScheduledKey = &kEncore15TVNudgeScheduledKey;
+static const void *kEncore15LWLastWKey = &kEncore15LWLastWKey;
+static const void *kEncore15LWLastStateKey = &kEncore15LWLastStateKey;
 static os_unfair_lock gEncore15TextLock = OS_UNFAIR_LOCK_INIT;
 typedef id __attribute__((ns_returns_retained)) (*encore15_tv_init_fn)(id __attribute__((ns_consumed)), SEL, CGRect, NSTextContainer *);
 static encore15_tv_init_fn gEncore15OrigTVInit = NULL;
@@ -166,6 +170,9 @@ static void (*gEncore15OrigVoiceCaptionsSetDelegate)(id, SEL, id) = NULL;
 static void (*gEncore15OrigVoiceCaptionsNotify)(id, SEL) = NULL;
 static void (*gEncore15OrigVoiceCaptionsHandleWord)(id, SEL, double, id) = NULL;
 static UIView *(*gEncore15OrigPassthroughHitTest)(UIView *, SEL, CGPoint, UIEvent *) = NULL;
+static void (*gEncore15OrigLWLayoutSubviews)(UIView *, SEL) = NULL;
+static void (*gEncore15OrigLWTextStorageDidEdit)(UIView *, SEL, id) = NULL;
+static void (*gEncore15OrigSPTVLayoutSubviews)(UIView *, SEL) = NULL;
 
 static id encore15_sheet_medium_detent(void) {
     static Class cls = Nil;
@@ -439,7 +446,6 @@ static void encore15_schedule_cv_self_sizing(UICollectionView *cv, NSArray<NSInd
 
 static void encore15_notify_tv_height_change(UITextView *tv, BOOL forceSelfSizing) {
     if (!tv || ![NSThread isMainThread] || !tv.window) return;
-    [tv setNeedsDisplay];
     if (tv.scrollEnabled) return;
     CGFloat w = tv.bounds.size.width;
     BOOL heightChanged = forceSelfSizing;
@@ -518,14 +524,6 @@ static void encore15_sync_tcs_to_views(id tcs, NSAttributedString *explicitAttr,
     else dispatch_async(dispatch_get_main_queue(), applyAll);
 }
 
-static void encore15_display_textview_tree(UIView *view, int depth) {
-    if (!view || depth > 3) return;
-    [view setNeedsDisplay];
-    for (UIView *sub in view.subviews) {
-        encore15_display_textview_tree(sub, depth + 1);
-    }
-}
-
 static NSRange encore15_tlm_range_to_nsrange(id tlm, id textRange, NSUInteger tvLen) {
     if (!tlm || !textRange || tvLen == 0) return NSMakeRange(NSNotFound, 0);
     SEL tcmSel = sel_registerName("textContentManager");
@@ -554,6 +552,75 @@ static NSRange encore15_tlm_range_to_nsrange(id tlm, id textRange, NSUInteger tv
     return NSMakeRange((NSUInteger)loc, (NSUInteger)len);
 }
 
+@interface Encore15PendingRenderOp : NSObject
+@property (nonatomic, assign) int op;
+@property (nonatomic, assign) NSRange range;
+@property (nonatomic, copy) id name;
+@property (nonatomic, strong) id value;
+@property (nonatomic, copy) NSDictionary *attrs;
+@end
+
+@implementation Encore15PendingRenderOp
+@end
+
+static void encore15_flush_pending_ts_render_ops(UITextView *tv) {
+    if (!tv) return;
+    objc_setAssociatedObject(tv, kEncore15TVRenderScheduledKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableArray<Encore15PendingRenderOp *> *ops = objc_getAssociatedObject(tv, kEncore15TVPendingRenderOpsKey);
+    if (ops.count == 0) return;
+    NSArray<Encore15PendingRenderOp *> *batch = [ops copy];
+    [ops removeAllObjects];
+    NSTextStorage *ts = tv.textStorage;
+    NSLayoutManager *lm = tv.layoutManager;
+    NSUInteger tvLen = ts ? ts.length : 0;
+    if (!ts || !lm || tvLen == 0) return;
+    NSUInteger minLoc = NSUIntegerMax;
+    NSUInteger maxEnd = 0;
+    @try {
+        [ts beginEditing];
+        for (Encore15PendingRenderOp *item in batch) {
+            NSRange r = item.range;
+            if (r.location == NSNotFound || r.location >= tvLen || r.length == 0) continue;
+            if (r.location + r.length > tvLen) {
+                r.length = tvLen - r.location;
+            }
+            if (r.length == 0) continue;
+            if (r.location < minLoc) minLoc = r.location;
+            if (r.location + r.length > maxEnd) maxEnd = r.location + r.length;
+            if (item.op == 1 && item.name) {
+                if ([item.name isEqualToString:NSForegroundColorAttributeName] && [item.value isKindOfClass:[UIColor class]]) {
+                    CGFloat a = 0;
+                    if (![(UIColor *)item.value getRed:NULL green:NULL blue:NULL alpha:&a]) {
+                        [(UIColor *)item.value getWhite:NULL alpha:&a];
+                    }
+                    if (a >= 0.85) {
+                        objc_setAssociatedObject(tv, kEncore15TVBaseColorKey, item.value, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                }
+                if (item.value) {
+                    [ts addAttribute:item.name value:item.value range:r];
+                } else {
+                    [ts removeAttribute:item.name range:r];
+                }
+            } else if (item.op == 2 && item.name) {
+                if ([item.name isEqualToString:NSForegroundColorAttributeName]) {
+                    UIColor *baseColor = objc_getAssociatedObject(tv, kEncore15TVBaseColorKey);
+                    if (!baseColor) baseColor = tv.textColor ?: [UIColor labelColor];
+                    [ts addAttribute:NSForegroundColorAttributeName value:baseColor range:r];
+                } else {
+                    [ts removeAttribute:item.name range:r];
+                }
+            } else if (item.op == 3 && item.attrs.count > 0) {
+                [ts addAttributes:item.attrs range:r];
+            }
+        }
+        [ts endEditing];
+        if (minLoc < maxEnd && maxEnd <= tvLen) {
+            [lm invalidateDisplayForCharacterRange:NSMakeRange(minLoc, maxEnd - minLoc)];
+        }
+    } @catch (NSException *ex) { (void)ex; }
+}
+
 static void encore15_apply_tlm_render_op(id tlm, int op, id name, id value, id attrs, id textRange, const char *tag) {
     static BOOL inRenderSync = NO;
     if (inRenderSync) return;
@@ -566,109 +633,116 @@ static void encore15_apply_tlm_render_op(id tlm, int op, id name, id value, id a
         if (l > maxLen) maxLen = l;
     }
     NSRange rawRange = encore15_tlm_range_to_nsrange(tlm, textRange, maxLen);
+    if (rawRange.location == NSNotFound || rawRange.length == 0) return;
     id nameCopy = [name copy];
     id valKeep = value;
     NSDictionary *attrsCopy = [attrs isKindOfClass:[NSDictionary class]] ? [attrs copy] : nil;
     SEL addTmpSel = sel_registerName("addTemporaryAttribute:value:forCharacterRange:");
     SEL rmTmpSel = sel_registerName("removeTemporaryAttribute:forCharacterRange:");
     SEL setTmpSel = sel_registerName("setTemporaryAttributes:forCharacterRange:");
-    BOOL hasTemp = views.firstObject.layoutManager && [views.firstObject.layoutManager respondsToSelector:addTmpSel];
+    BOOL hasTemp = views.firstObject.layoutManager &&
+                   [views.firstObject.layoutManager respondsToSelector:addTmpSel] &&
+                   [views.firstObject.layoutManager respondsToSelector:rmTmpSel];
     (void)tag;
-    void (^apply)(void) = ^{
-        if (inRenderSync) return;
+    if (hasTemp && [NSThread isMainThread]) {
         inRenderSync = YES;
         @try {
             for (UITextView *tv in views) {
                 NSLayoutManager *lm = tv.layoutManager;
-                NSTextStorage *ts = tv.textStorage;
-                NSUInteger tvLen = ts ? ts.length : 0;
-                BOOL usedTemp = NO;
-                if (lm && tvLen > 0 && rawRange.location != NSNotFound && rawRange.location < tvLen && rawRange.length > 0) {
-                    NSRange r = rawRange;
-                    if (r.location + r.length > tvLen) {
-                        r.length = tvLen - r.location;
-                    }
-                    @try {
-                        if ([lm respondsToSelector:addTmpSel] && [lm respondsToSelector:rmTmpSel]) {
-                            usedTemp = YES;
-                            if (op == 1 && nameCopy) {
-                                if (valKeep) {
-                                    ((void (*)(id, SEL, id, id, NSRange))objc_msgSend)(lm, addTmpSel, nameCopy, valKeep, r);
-                                } else {
-                                    ((void (*)(id, SEL, id, NSRange))objc_msgSend)(lm, rmTmpSel, nameCopy, r);
-                                }
-                            } else if (op == 2 && nameCopy) {
-                                ((void (*)(id, SEL, id, NSRange))objc_msgSend)(lm, rmTmpSel, nameCopy, r);
-                            } else if (op == 3 && [lm respondsToSelector:setTmpSel]) {
-                                ((void (*)(id, SEL, id, NSRange))objc_msgSend)(lm, setTmpSel, (attrsCopy ?: @{}), r);
-                            }
-                            [lm invalidateDisplayForCharacterRange:r];
-                        } else if (ts) {
-                            // iOS 15 UIKit NSLayoutManager 无 temporaryAttributes 时，直接安全更新 textStorage 属性
-                            if (op == 1 && nameCopy) {
-                                if ([nameCopy isEqualToString:NSForegroundColorAttributeName] && [valKeep isKindOfClass:[UIColor class]]) {
-                                    CGFloat a = 0;
-                                    if (![(UIColor *)valKeep getRed:NULL green:NULL blue:NULL alpha:&a]) {
-                                        [(UIColor *)valKeep getWhite:NULL alpha:&a];
-                                    }
-                                    if (a >= 0.85) {
-                                        objc_setAssociatedObject(tv, kEncore15TVBaseColorKey, valKeep, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                                    }
-                                }
-                                [ts beginEditing];
-                                if (valKeep) {
-                                    [ts addAttribute:nameCopy value:valKeep range:r];
-                                } else {
-                                    [ts removeAttribute:nameCopy range:r];
-                                }
-                                [ts endEditing];
-                            } else if (op == 2 && nameCopy) {
-                                [ts beginEditing];
-                                if ([nameCopy isEqualToString:NSForegroundColorAttributeName]) {
-                                    UIColor *baseColor = objc_getAssociatedObject(tv, kEncore15TVBaseColorKey);
-                                    if (!baseColor) baseColor = tv.textColor ?: [UIColor labelColor];
-                                    [ts addAttribute:NSForegroundColorAttributeName value:baseColor range:r];
-                                } else {
-                                    [ts removeAttribute:nameCopy range:r];
-                                }
-                                [ts endEditing];
-                            } else if (op == 3 && attrsCopy.count > 0) {
-                                [ts beginEditing];
-                                [ts addAttributes:attrsCopy range:r];
-                                [ts endEditing];
-                            }
-                            [lm invalidateDisplayForCharacterRange:r];
+                NSUInteger tvLen = tv.textStorage ? tv.textStorage.length : 0;
+                if (!lm || tvLen == 0 || rawRange.location >= tvLen) continue;
+                NSRange r = rawRange;
+                if (r.location + r.length > tvLen) r.length = tvLen - r.location;
+                if (r.length == 0) continue;
+                @try {
+                    if (op == 1 && nameCopy) {
+                        if (valKeep) {
+                            ((void (*)(id, SEL, id, id, NSRange))objc_msgSend)(lm, addTmpSel, nameCopy, valKeep, r);
+                        } else {
+                            ((void (*)(id, SEL, id, NSRange))objc_msgSend)(lm, rmTmpSel, nameCopy, r);
                         }
-                    } @catch (NSException *ex) { (void)ex; }
-                }
-                if (!usedTemp) {
-                    encore15_display_textview_tree(tv, 0);
-                }
+                    } else if (op == 2 && nameCopy) {
+                        ((void (*)(id, SEL, id, NSRange))objc_msgSend)(lm, rmTmpSel, nameCopy, r);
+                    } else if (op == 3 && [lm respondsToSelector:setTmpSel]) {
+                        ((void (*)(id, SEL, id, NSRange))objc_msgSend)(lm, setTmpSel, (attrsCopy ?: @{}), r);
+                    }
+                    [lm invalidateDisplayForCharacterRange:r];
+                } @catch (NSException *ex) { (void)ex; }
             }
         } @finally {
             inRenderSync = NO;
         }
-    };
-    if (hasTemp && [NSThread isMainThread]) {
-        apply();
-    } else {
-        // 修改 textStorage 时延后至当前 TextKit 2 回调栈退出后在主队列立刻执行，避免重入编辑事务
-        dispatch_async(dispatch_get_main_queue(), apply);
+        return;
     }
+    // 回退路径：按 UITextView 合并同一主队列帧内全部淡入属性更新，单次 beginEditing/endEditing 批量提交，避免 60Hz 拆碎重排与整树重绘
+    void (^enqueue)(void) = ^{
+        for (UITextView *tv in views) {
+            NSLayoutManager *lm = tv.layoutManager;
+            if (lm && [lm respondsToSelector:addTmpSel] && [lm respondsToSelector:rmTmpSel]) {
+                NSUInteger tvLen = tv.textStorage ? tv.textStorage.length : 0;
+                if (tvLen > 0 && rawRange.location < tvLen) {
+                    NSRange r = rawRange;
+                    if (r.location + r.length > tvLen) r.length = tvLen - r.location;
+                    @try {
+                        if (op == 1 && nameCopy) {
+                            if (valKeep) ((void (*)(id, SEL, id, id, NSRange))objc_msgSend)(lm, addTmpSel, nameCopy, valKeep, r);
+                            else ((void (*)(id, SEL, id, NSRange))objc_msgSend)(lm, rmTmpSel, nameCopy, r);
+                        } else if (op == 2 && nameCopy) {
+                            ((void (*)(id, SEL, id, NSRange))objc_msgSend)(lm, rmTmpSel, nameCopy, r);
+                        } else if (op == 3 && [lm respondsToSelector:setTmpSel]) {
+                            ((void (*)(id, SEL, id, NSRange))objc_msgSend)(lm, setTmpSel, (attrsCopy ?: @{}), r);
+                        }
+                        [lm invalidateDisplayForCharacterRange:r];
+                    } @catch (NSException *ex) { (void)ex; }
+                }
+                continue;
+            }
+            Encore15PendingRenderOp *item = [Encore15PendingRenderOp new];
+            item.op = op;
+            item.range = rawRange;
+            item.name = nameCopy;
+            item.value = valKeep;
+            item.attrs = attrsCopy;
+            NSMutableArray<Encore15PendingRenderOp *> *ops = objc_getAssociatedObject(tv, kEncore15TVPendingRenderOpsKey);
+            if (!ops) {
+                ops = [NSMutableArray arrayWithCapacity:16];
+                objc_setAssociatedObject(tv, kEncore15TVPendingRenderOpsKey, ops, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            [ops addObject:item];
+            NSNumber *sched = objc_getAssociatedObject(tv, kEncore15TVRenderScheduledKey);
+            if (!sched.boolValue) {
+                objc_setAssociatedObject(tv, kEncore15TVRenderScheduledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                __weak UITextView *weakTV = tv;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    encore15_flush_pending_ts_render_ops(weakTV);
+                });
+            }
+        }
+    };
+    if ([NSThread isMainThread]) enqueue();
+    else dispatch_async(dispatch_get_main_queue(), enqueue);
 }
 
 static void encore15_nudge_tlm_views(id tlm, const char *tag) {
     NSArray<UITextView *> *views = encore15_copy_tvs_for_owner(tlm, kEncore15TLMTextViewsKey);
     if (views.count == 0) return;
     (void)tag;
-    void (^nudge)(void) = ^{
+    void (^schedule)(void) = ^{
         for (UITextView *tv in views) {
-            encore15_display_textview_tree(tv, 0);
-            encore15_notify_tv_height_change(tv, NO);
+            NSNumber *sched = objc_getAssociatedObject(tv, kEncore15TVNudgeScheduledKey);
+            if (sched.boolValue) continue;
+            objc_setAssociatedObject(tv, kEncore15TVNudgeScheduledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak UITextView *weakTV = tv;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UITextView *strongTV = weakTV;
+                if (!strongTV) return;
+                objc_setAssociatedObject(strongTV, kEncore15TVNudgeScheduledKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                encore15_notify_tv_height_change(strongTV, NO);
+            });
         }
     };
-    if ([NSThread isMainThread]) nudge();
-    else dispatch_async(dispatch_get_main_queue(), nudge);
+    if ([NSThread isMainThread]) schedule();
+    else dispatch_async(dispatch_get_main_queue(), schedule);
 }
 
 static id encore15_ensure_lazy_tk2(UITextView *tv, BOOL wantTCS) {
@@ -787,11 +861,39 @@ static void encore15_tv_setAttributedText(UITextView *self, SEL _cmd, NSAttribut
     BOOL isMain = [NSThread isMainThread];
     BOOL isTK2 = (objc_getAssociatedObject(self, kEncore15TLMKey) != nil);
     NSString *oldStr = nil;
+    NSAttributedString *effectiveAttr = attr;
+    SEL rmTmpSel = sel_registerName("removeTemporaryAttribute:forCharacterRange:");
+    BOOL hasTemp = (self.layoutManager && [self.layoutManager respondsToSelector:rmTmpSel]);
     if (isMain && isTK2 && self.textStorage.length > 0) {
         oldStr = [self.textStorage.string copy];
+        // 在无 temporaryAttributes 的 textStorage 淡入路径下，同消息流式追加时保留旧前缀尾部正在进行的半透明淡入前景色，防止每次吐词闪黑
+        if (!hasTemp && attr.length > oldStr.length && [attr.string hasPrefix:oldStr]) {
+            NSUInteger oldLen = oldStr.length;
+            NSUInteger scanStart = (oldLen > 240) ? (oldLen - 240) : 0;
+            NSRange scanRange = NSMakeRange(scanStart, oldLen - scanStart);
+            __block NSMutableAttributedString *patched = nil;
+            [self.textStorage enumerateAttribute:NSForegroundColorAttributeName
+                                         inRange:scanRange
+                                         options:0
+                                      usingBlock:^(id val, NSRange r, BOOL *stop) {
+                (void)stop;
+                if (![val isKindOfClass:[UIColor class]]) return;
+                CGFloat a = 1.0;
+                if (![(UIColor *)val getRed:NULL green:NULL blue:NULL alpha:&a]) {
+                    [(UIColor *)val getWhite:NULL alpha:&a];
+                }
+                if (a < 0.99) {
+                    if (!patched) patched = [attr mutableCopy];
+                    [patched addAttribute:NSForegroundColorAttributeName value:val range:r];
+                }
+            }];
+            if (patched) {
+                effectiveAttr = patched;
+            }
+        }
     }
     if (gEncore15OrigTVSetAttr) {
-        gEncore15OrigTVSetAttr(self, _cmd, attr);
+        gEncore15OrigTVSetAttr(self, _cmd, effectiveAttr);
     }
     static BOOL inSetAttr = NO;
     if (inSetAttr || !isMain) return;
@@ -799,8 +901,7 @@ static void encore15_tv_setAttributedText(UITextView *self, SEL _cmd, NSAttribut
     @try {
         NSUInteger newLen = self.textStorage.length;
         if (isTK2 && self.layoutManager && newLen > 0) {
-            SEL rmTmpSel = sel_registerName("removeTemporaryAttribute:forCharacterRange:");
-            if ([self.layoutManager respondsToSelector:rmTmpSel]) {
+            if (hasTemp) {
                 // 同一条消息流式追加时保留旧前缀正在进行的淡入临时属性，避免语音逐词揭示时文字闪跳顿挫
                 BOOL isAppend = (oldStr.length > 0 && newLen > oldStr.length &&
                                  [self.textStorage.string hasPrefix:oldStr]);
@@ -902,186 +1003,153 @@ static void encore15_cell_invalidateIntrinsicContentSize(UICollectionViewCell *s
     }
 }
 
-static BOOL encore15_card_diag_enabled(void) {
-    static double lastCheck = 0;
-    static BOOL cached = NO;
-    double now = CFAbsoluteTimeGetCurrent();
-    if (now - lastCheck < 1.0) return cached;
-    lastCheck = now;
-    NSString *sandboxFlag = [NSTemporaryDirectory() stringByAppendingPathComponent:@"encore-log-card"];
-    cached = (access(sandboxFlag.fileSystemRepresentation, F_OK) == 0 ||
-              access("/tmp/encore-log-card", F_OK) == 0);
-    return cached;
-}
-
-static NSString *encore15_preview_str(NSString *s) {
-    if (![s isKindOfClass:[NSString class]] || s.length == 0) return @"";
-    NSUInteger n = MIN(s.length, (NSUInteger)28);
-    NSString *sub = [s substringToIndex:n];
-    sub = [sub stringByReplacingOccurrencesOfString:@"\n" withString:@"\\n"];
-    sub = [sub stringByReplacingOccurrencesOfString:@"\r" withString:@""];
-    return sub;
-}
-
-static void encore15_dump_layer_tree(CALayer *layer, int depth, int *budget, NSMutableString *out) {
-    if (!layer || depth > 5 || *budget <= 0) return;
-    (*budget)--;
-    NSMutableString *indent = [NSMutableString string];
-    for (int i = 0; i < depth; i++) [indent appendString:@"  "];
-    CGRect f = layer.frame;
-    CGRect b = layer.bounds;
-    CGFloat bgA = layer.backgroundColor ? CGColorGetAlpha(layer.backgroundColor) : 0;
-    const char *mcls = layer.mask ? object_getClassName(layer.mask) : "";
-    const char *dcls = layer.delegate ? object_getClassName(layer.delegate) : "";
-    [out appendFormat:@"%@L[%s] f=(%.1f,%.1f,%.1f,%.1f) b=(%.1f,%.1f) mclip=%d hid=%d a=%.2f hasC=%d bgA=%.2f%s%s%s%s\n",
-        indent, object_getClassName(layer),
-        f.origin.x, f.origin.y, f.size.width, f.size.height,
-        b.size.width, b.size.height,
-        layer.masksToBounds ? 1 : 0, layer.hidden ? 1 : 0, layer.opacity,
-        layer.contents ? 1 : 0, bgA,
-        mcls[0] ? " mask=" : "", mcls,
-        dcls[0] ? " del=" : "", dcls];
-    for (CALayer *sub in layer.sublayers) {
-        if (*budget <= 0) break;
-        if ([sub.delegate isKindOfClass:[UIView class]]) continue;
-        encore15_dump_layer_tree(sub, depth + 1, budget, out);
+// iOS 15 SwiftUI 不调用 UIViewRepresentable.sizeThatFits(_:uiView:context:)，
+// LightweightTextView / StreamingParagraphTextView 继承自 UIView 且仅实现 sizeThatFits: 未覆写 intrinsicContentSize，
+// 导致 CardBlockView 等卡片要么被撑爆成 10000pt、要么塌成 0x0 / 被 _UIInheritedView 半行裁断。
+static CGFloat encore15_lw_measure_width(UIView *view) {
+    if (view.bounds.size.width > 20.0 && view.bounds.size.width < 9990.0) {
+        return view.bounds.size.width;
     }
-}
-
-static void encore15_dump_view_tree(UIView *view, int depth, int *budget, NSMutableString *out) {
-    if (!view || depth > 14 || *budget <= 0) return;
-    (*budget)--;
-    NSMutableString *indent = [NSMutableString string];
-    for (int i = 0; i < depth; i++) [indent appendString:@"  "];
-    const char *cname = object_getClassName(view);
-    CGRect f = view.frame;
-    CGRect b = view.bounds;
-    CALayer *ly = view.layer;
-    const char *mcls = (ly && ly.mask) ? object_getClassName(ly.mask) : "";
-    NSMutableString *extra = [NSMutableString string];
-    @try {
-        if (view.backgroundColor) {
-            CGFloat r = 0, g = 0, bl = 0, a = 0;
-            if ([view.backgroundColor getRed:&r green:&g blue:&bl alpha:&a]) {
-                if (a > 0.01) [extra appendFormat:@" bg=(%.2f,%.2f,%.2f,%.2f)", r, g, bl, a];
-            } else if ([view.backgroundColor getWhite:&r alpha:&a]) {
-                if (a > 0.01) [extra appendFormat:@" bgW=(%.2f,%.2f)", r, a];
-            }
+    CGFloat fallbackW = 0;
+    UIView *cur = view.superview;
+    for (int depth = 0; cur && depth < 10; depth++, cur = cur.superview) {
+        CGFloat cw = cur.bounds.size.width;
+        if (cw <= 40.0 || cw >= 9990.0) continue;
+        const char *cname = object_getClassName(cur);
+        if ([cur isKindOfClass:[UICollectionViewCell class]] ||
+            (cname && (strstr(cname, "HostingView") || strstr(cname, "HostingContentView")))) {
+            // 卡片容器内部通常有 12pt 左右边距（如 CardBlockView padding=12）
+            return MAX(40.0, cw - 24.0);
         }
-        if (mcls[0]) {
-            CGRect mf = ly.mask.frame;
-            [extra appendFormat:@" mask=%s(%.1f,%.1f,%.1f,%.1f)", mcls, mf.origin.x, mf.origin.y, mf.size.width, mf.size.height];
-        }
-        if ([view isKindOfClass:[UITextView class]]) {
-            UITextView *tv = (UITextView *)view;
-            CGSize fit = (b.size.width > 10.0) ? [tv sizeThatFits:CGSizeMake(b.size.width, 10000.0)] : CGSizeZero;
-            CGSize tcSz = tv.textContainer ? tv.textContainer.size : CGSizeZero;
-            BOOL isTK2 = (objc_getAssociatedObject(tv, kEncore15TLMKey) != nil);
-            [extra appendFormat:@" TV[scroll=%d len=%lu csz=(%.1f,%.1f) tc=(%.1f,%.1f) fitH=%.1f wT=%d hT=%d maxL=%lu tk2=%d txt=\"%@\"]",
-                tv.scrollEnabled ? 1 : 0, (unsigned long)tv.textStorage.length,
-                tv.contentSize.width, tv.contentSize.height,
-                tcSz.width, tcSz.height, fit.height,
-                tv.textContainer.widthTracksTextView ? 1 : 0,
-                tv.textContainer.heightTracksTextView ? 1 : 0,
-                (unsigned long)tv.textContainer.maximumNumberOfLines,
-                isTK2 ? 1 : 0,
-                encore15_preview_str(tv.textStorage.string ?: tv.text)];
-        } else if ([view isKindOfClass:[UILabel class]]) {
-            UILabel *lb = (UILabel *)view;
-            CGSize fit = (b.size.width > 10.0) ? [lb sizeThatFits:CGSizeMake(b.size.width, 10000.0)] : CGSizeZero;
-            [extra appendFormat:@" LB[lines=%ld fitH=%.1f txt=\"%@\"]",
-                (long)lb.numberOfLines, fit.height, encore15_preview_str(lb.text)];
-        } else if ([view isKindOfClass:[UIScrollView class]]) {
-            UIScrollView *sv = (UIScrollView *)view;
-            [extra appendFormat:@" SV[scroll=%d csz=(%.1f,%.1f) off=(%.1f,%.1f)]",
-                sv.scrollEnabled ? 1 : 0, sv.contentSize.width, sv.contentSize.height,
-                sv.contentOffset.x, sv.contentOffset.y];
-        } else {
-            Class wkCls = objc_getClass("WKWebView");
-            if (wkCls && [view isKindOfClass:wkCls]) {
-                UIScrollView *wsv = ((id (*)(id, SEL))objc_msgSend)(view, sel_registerName("scrollView"));
-                [extra appendFormat:@" WK[csz=(%.1f,%.1f)]",
-                    wsv ? wsv.contentSize.width : 0, wsv ? wsv.contentSize.height : 0];
-            }
-        }
-        if (cname && strstr(cname, "HostingView")) {
-            CGFloat hvFit = (b.size.width > 10.0) ? encore15_hosting_fit_height(view, b.size.width) : 0;
-            const char *nr = view.nextResponder ? object_getClassName(view.nextResponder) : "nil";
-            [extra appendFormat:@" HV[fitH=%.1f next=%s]", hvFit, nr];
-        }
-    } @catch (NSException *ex) { (void)ex; }
-    [out appendFormat:@"%@%s f=(%.1f,%.1f,%.1f,%.1f) b=(%.1f,%.1f) clip=%d lclip=%d hid=%d a=%.2f%@\n",
-        indent, cname ? cname : "?",
-        f.origin.x, f.origin.y, f.size.width, f.size.height,
-        b.size.width, b.size.height,
-        view.clipsToBounds ? 1 : 0, (ly && ly.masksToBounds) ? 1 : 0,
-        view.hidden ? 1 : 0, view.alpha, extra];
-    if (cname && strstr(cname, "HostingView") && ly && ly.sublayers.count > 0) {
-        int lBudget = 45;
-        for (CALayer *subL in ly.sublayers) {
-            if (lBudget <= 0) break;
-            if ([subL.delegate isKindOfClass:[UIView class]]) continue;
-            encore15_dump_layer_tree(subL, depth + 1, &lBudget, out);
+        if (fallbackW <= 0 && (!cname || !strstr(cname, "PlatformViewHost"))) {
+            fallbackW = cw;
         }
     }
-    for (UIView *sub in view.subviews) {
-        if (*budget <= 0) break;
-        encore15_dump_view_tree(sub, depth + 1, budget, out);
-    }
+    if (fallbackW > 40.0) return fallbackW;
+    return MAX(120.0, UIScreen.mainScreen.bounds.size.width - 72.0);
 }
 
-static void encore15_schedule_card_diag(UICollectionViewCell *cell) {
-    if (!cell || !encore15_card_diag_enabled()) return;
-    if (cell.bounds.size.height < 120.0) return;
+static CGSize encore15_lw_intrinsicContentSize(UIView *self, SEL _cmd) {
+    (void)_cmd;
+    CGFloat w = encore15_lw_measure_width(self);
+    CGSize fit = [self sizeThatFits:CGSizeMake(w, 10000.0)];
+    objc_setAssociatedObject(self, kEncore15LWLastWKey, @(w), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (isfinite(fit.height) && fit.height > 0.5 && fit.height < 9990.0) {
+        CGFloat outW = (isfinite(fit.width) && fit.width > 0.5 && fit.width < 9990.0)
+            ? ceil(MIN(fit.width, w))
+            : w;
+        return CGSizeMake(outW, ceil(fit.height));
+    }
+    return CGSizeMake(UIViewNoIntrinsicMetric, UIViewNoIntrinsicMetric);
+}
+
+static void encore15_lw_notify_resize(UIView *self, BOOL force) {
+    if (!self || ![NSThread isMainThread]) return;
+    if (!force) {
+        CGFloat bw = self.bounds.size.width;
+        if (bw <= 20.0 || bw >= 9990.0) return;
+        NSNumber *lastWNum = objc_getAssociatedObject(self, kEncore15LWLastWKey);
+        CGFloat lastW = lastWNum ? lastWNum.doubleValue : 0;
+        CGSize fit = [self sizeThatFits:CGSizeMake(bw, 10000.0)];
+        BOOL widthChanged = (lastW <= 0 || fabs(bw - lastW) > 1.5);
+        BOOL heightMismatch = (isfinite(fit.height) && fit.height > 0.5 && fit.height < 9990.0 &&
+                               fabs(ceil(fit.height) - self.bounds.size.height) > 3.0);
+        if (!widthChanged && !heightMismatch) return;
+        NSString *stateKey = [NSString stringWithFormat:@"%ldx%ld->%ld",
+            (long)llround(bw), (long)llround(self.bounds.size.height), (long)llround(fit.height)];
+        NSString *prevKey = objc_getAssociatedObject(self, kEncore15LWLastStateKey);
+        if (prevKey && [prevKey isEqualToString:stateKey]) return;
+        objc_setAssociatedObject(self, kEncore15LWLastStateKey, stateKey, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    } else {
+        objc_setAssociatedObject(self, kEncore15LWLastStateKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+    [self invalidateIntrinsicContentSize];
+    UICollectionViewCell *cell = nil;
     UICollectionView *cv = nil;
-    UIView *cur = cell.superview;
-    for (int depth = 0; cur && depth < 6; depth++, cur = cur.superview) {
-        if ([cur isKindOfClass:[UICollectionView class]]) {
+    UIView *cur = self.superview;
+    for (int depth = 0; cur && depth < 14; depth++, cur = cur.superview) {
+        const char *cname = object_getClassName(cur);
+        if (cname && (strstr(cname, "HostingView") || strstr(cname, "HostingContentView") || strstr(cname, "PlatformViewHost"))) {
+            [cur invalidateIntrinsicContentSize];
+            [cur setNeedsLayout];
+        }
+        if (!cell && [cur isKindOfClass:[UICollectionViewCell class]]) {
+            cell = (UICollectionViewCell *)cur;
+        } else if ([cur isKindOfClass:[UICollectionView class]]) {
             cv = (UICollectionView *)cur;
             break;
         }
     }
-    if (!cv) return;
-    static int sSnapCount = 0;
-    static double sLastSnap = 0;
-    double now = CFAbsoluteTimeGetCurrent();
-    if (sSnapCount >= 25 || (now - sLastSnap < 1.8)) return;
-    NSNumber *pending = objc_getAssociatedObject(cv, kEncore15CVDiagPendingKey);
-    if (pending.boolValue) return;
-    objc_setAssociatedObject(cv, kEncore15CVDiagPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    __weak UICollectionView *weakCV = cv;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        UICollectionView *strongCV = weakCV;
-        if (!strongCV) return;
-        objc_setAssociatedObject(strongCV, kEncore15CVDiagPendingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (!strongCV.window || !encore15_card_diag_enabled()) return;
-        sSnapCount++;
-        sLastSnap = CFAbsoluteTimeGetCurrent();
-        NSArray<UICollectionViewCell *> *cells = [strongCV.visibleCells sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
-            if (a.frame.origin.y < b.frame.origin.y) return NSOrderedAscending;
-            if (a.frame.origin.y > b.frame.origin.y) return NSOrderedDescending;
-            return NSOrderedSame;
-        }];
-        NSMutableString *out = [NSMutableString stringWithFormat:@"\n=== SNAP #%d CV=%s f=(%.1f,%.1f,%.1f,%.1f) visible=%lu ===\n",
-            sSnapCount, object_getClassName(strongCV),
-            strongCV.frame.origin.x, strongCV.frame.origin.y, strongCV.frame.size.width, strongCV.frame.size.height,
-            (unsigned long)cells.count];
-        for (UICollectionViewCell *c in cells) {
-            if (c.bounds.size.height < 80.0) continue;
-            NSIndexPath *ip = [strongCV indexPathForCell:c];
-            [out appendFormat:@"--- CELL ip=(%ld,%ld) %s f=(%.1f,%.1f,%.1f,%.1f) ---\n",
-                ip ? (long)ip.section : -1L, ip ? (long)ip.item : -1L,
-                object_getClassName(c),
-                c.frame.origin.x, c.frame.origin.y, c.frame.size.width, c.frame.size.height];
-            int budget = 160;
-            encore15_dump_view_tree(c, 0, &budget, out);
+    if (cell && cv && cv.window) {
+        NSIndexPath *ip = [cv indexPathForCell:cell];
+        if (ip) {
+            encore15_schedule_cv_self_sizing(cv, @[ip]);
         }
-        NSString *logPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"encore_card_tree.log"];
-        FILE *fp = fopen(logPath.fileSystemRepresentation, "a");
-        if (fp) {
-            const char *utf8 = out.UTF8String;
-            if (utf8) fwrite(utf8, 1, strlen(utf8), fp);
-            fclose(fp);
+    }
+}
+
+static void encore15_lw_layoutSubviews(UIView *self, SEL _cmd) {
+    if (gEncore15OrigLWLayoutSubviews) {
+        gEncore15OrigLWLayoutSubviews(self, _cmd);
+    }
+    if (!gEncore15InSelfSizingFlush && self.window) {
+        encore15_lw_notify_resize(self, NO);
+    }
+}
+
+static void encore15_lw_textStorageDidProcessEditing(UIView *self, SEL _cmd, id note) {
+    if (gEncore15OrigLWTextStorageDidEdit) {
+        gEncore15OrigLWTextStorageDidEdit(self, _cmd, note);
+    }
+    encore15_lw_notify_resize(self, YES);
+}
+
+static void encore15_sptv_layoutSubviews(UIView *self, SEL _cmd) {
+    if (gEncore15OrigSPTVLayoutSubviews) {
+        gEncore15OrigSPTVLayoutSubviews(self, _cmd);
+    }
+    if (!gEncore15InSelfSizingFlush && self.window) {
+        encore15_lw_notify_resize(self, NO);
+    }
+}
+
+static void encore15_install_lightweight_text_fix(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SEL icSel = @selector(intrinsicContentSize);
+        Method uiViewICM = class_getInstanceMethod([UIView class], icSel);
+        const char *icTypes = uiViewICM ? method_getTypeEncoding(uiViewICM) : "{CGSize=dd}@:";
+        Class lwCls = objc_getClass("_TtC77googlemac_Shared_Gemini_UI_Components_LightweightTextView_LightweightTextView19LightweightTextView");
+        if (lwCls) {
+            class_addMethod(lwCls, icSel, (IMP)encore15_lw_intrinsicContentSize, icTypes);
+            Method mLayout = class_getInstanceMethod(lwCls, @selector(layoutSubviews));
+            if (mLayout) {
+                IMP orig = method_getImplementation(mLayout);
+                if (orig && orig != (IMP)encore15_lw_layoutSubviews) {
+                    gEncore15OrigLWLayoutSubviews = (void (*)(UIView *, SEL))orig;
+                    method_setImplementation(mLayout, (IMP)encore15_lw_layoutSubviews);
+                }
+            }
+            Method mEdit = class_getInstanceMethod(lwCls, sel_registerName("textStorageDidProcessEditing:"));
+            if (mEdit) {
+                IMP orig = method_getImplementation(mEdit);
+                if (orig && orig != (IMP)encore15_lw_textStorageDidProcessEditing) {
+                    gEncore15OrigLWTextStorageDidEdit = (void (*)(UIView *, SEL, id))orig;
+                    method_setImplementation(mEdit, (IMP)encore15_lw_textStorageDidProcessEditing);
+                }
+            }
+        }
+        Class spCls = objc_getClass("_TtC52googlemac_Shared_Gemini_UI_Cells_Paragraph_Paragraph26StreamingParagraphTextView");
+        if (spCls) {
+            class_addMethod(spCls, icSel, (IMP)encore15_lw_intrinsicContentSize, icTypes);
+            Method mLayout = class_getInstanceMethod(spCls, @selector(layoutSubviews));
+            if (mLayout) {
+                IMP orig = method_getImplementation(mLayout);
+                if (orig && orig != (IMP)encore15_sptv_layoutSubviews) {
+                    gEncore15OrigSPTVLayoutSubviews = (void (*)(UIView *, SEL))orig;
+                    method_setImplementation(mLayout, (IMP)encore15_sptv_layoutSubviews);
+                }
+            }
         }
     });
 }
@@ -1091,7 +1159,6 @@ static void encore15_cell_layoutSubviews(UICollectionViewCell *self, SEL _cmd) {
         gEncore15OrigCellLayoutSubviews(self, _cmd);
     }
     if (gEncore15InSelfSizingFlush || ![NSThread isMainThread] || !self.window) return;
-    encore15_schedule_card_diag(self);
     UIView *hv = encore15_find_hosting_view(self.contentView, 0);
     if (!hv || hv.bounds.size.width <= 10.0) return;
     CGFloat fitH = encore15_hosting_fit_height(hv, hv.bounds.size.width);
@@ -1683,6 +1750,7 @@ static void encore15_install_all(void) {
     encore15_add_assoc_int([UIPageControl class], "direction", "setDirection:", 0);
     encore15_install_voice_captions_guard();
     encore15_install_passthrough_hit_test_fix();
+    encore15_install_lightweight_text_fix();
 }
 
 __attribute__((constructor))
