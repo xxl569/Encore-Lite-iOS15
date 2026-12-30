@@ -10,12 +10,74 @@
 #include <mach-o/fixup-chains.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
+#include <objc/runtime.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+typedef void (*encore15_default_actor_dealloc_fn)(void *);
+static encore15_default_actor_dealloc_fn gEncore15OrigDefaultActorDealloc = NULL;
+
+static void encore15_weakfix_diag_log(const char *msg) {
+    static int sLogCount = 0;
+    if (!msg) return;
+    if (__atomic_load_n(&sLogCount, __ATOMIC_RELAXED) >= 12) return;
+    const char *tmp = getenv("TMPDIR");
+    if (!tmp || !tmp[0]) return;
+    char flagPath[512];
+    snprintf(flagPath, sizeof(flagPath), "%s/encore-log-layout", tmp);
+    if (access(flagPath, F_OK) != 0) return;
+    if (__atomic_fetch_add(&sLogCount, 1, __ATOMIC_RELAXED) >= 12) return;
+    char logPath[512];
+    snprintf(logPath, sizeof(logPath), "%s/encore_layout.log", tmp);
+    FILE *f = fopen(logPath, "a");
+    if (!f) return;
+    fprintf(f, "%s\n", msg);
+    fclose(f);
+}
+
+// iOS 15.6.1 的 libswift_Concurrency.dylib 中，swift_defaultActor_deallocate 直接调用
+// swift_deallocObject 绕过了 objc_destructInstance / objc_clear_deallocating，导致指向
+// SwiftNativeNSObject 派生 actor（如 Gemini LiveAudioOutputImpl）的 ObjC __weak 引用在
+// actor 释放后未被清零，后续 objc_loadWeakRetained 触发 UAF (SIGSEGV / doesNotRecognizeSelector)。
+static void encore15_defaultActor_deallocate(void *actor) {
+    if (actor) {
+        Class cls = object_getClass((id)actor);
+        if (cls) {
+            static SEL sCxxDtorSel = NULL;
+            SEL cxxSel = __atomic_load_n(&sCxxDtorSel, __ATOMIC_ACQUIRE);
+            if (!cxxSel) {
+                cxxSel = sel_registerName(".cxx_destruct");
+                __atomic_store_n(&sCxxDtorSel, cxxSel, __ATOMIC_RELEASE);
+            }
+            if (!class_respondsToSelector(cls, cxxSel)) {
+                const char *cname = class_getName(cls);
+                if (cname && strstr(cname, "LiveAudioOutput")) {
+                    char buf[224];
+                    snprintf(buf, sizeof(buf), "[ActorFix] destruct cls=%s ptr=%p", cname, actor);
+                    encore15_weakfix_diag_log(buf);
+                }
+                objc_destructInstance((id)actor);
+            }
+        }
+    }
+    encore15_default_actor_dealloc_fn orig =
+        __atomic_load_n(&gEncore15OrigDefaultActorDealloc, __ATOMIC_ACQUIRE);
+    if (!orig) {
+        void *conc = dlopen("/usr/lib/swift/libswift_Concurrency.dylib", RTLD_LAZY | RTLD_NOLOAD);
+        orig = (encore15_default_actor_dealloc_fn)dlsym(conc ? conc : RTLD_DEFAULT, "swift_defaultActor_deallocate");
+        if (orig && orig != encore15_defaultActor_deallocate) {
+            __atomic_store_n(&gEncore15OrigDefaultActorDealloc, orig, __ATOMIC_RELEASE);
+        }
+    }
+    if (orig && orig != encore15_defaultActor_deallocate) {
+        orig(actor);
+    }
+}
 
 static void *encore15_self_handle(void) {
     static void *handle = NULL;
@@ -103,16 +165,24 @@ static void encore15_patch_image_weaks(const struct mach_header *header, intptr_
     const char *names = (const char *)data + fh->symbols_offset;
     size_t nbytes = length - fh->symbols_offset;
 
-    // 预扫描：只对确实存在 weak_import 且 EncoreApps16.dylib 自己能提供的符号做解析表（每个 ordinal 最多 dlsym 一次）
-    bool any_weak = false;
+    // 预扫描：检查是否存在 weak_import 或需修复的 _swift_defaultActor_deallocate 绑定
+    bool any_work = false;
+    uint32_t default_actor_dealloc_ord = UINT32_MAX;
     for (uint32_t i = 0; i < fh->imports_count; i++) {
         ChainedImport imp = chainedImport(fh, i);
         if (imp.weak_import && !imp.addend) {
-            any_weak = true;
-            break;
+            any_work = true;
+        }
+        if (default_actor_dealloc_ord == UINT32_MAX && !imp.addend && imp.name_offset < nbytes) {
+            const char *sym_name = names + imp.name_offset;
+            if (memchr(sym_name, 0, nbytes - imp.name_offset) &&
+                strcmp(sym_name, "_swift_defaultActor_deallocate") == 0) {
+                default_actor_dealloc_ord = i;
+                any_work = true;
+            }
         }
     }
-    if (!any_weak) return;
+    if (!any_work) return;
 
     Dl_info di;
     if (!dladdr(header, &di) || !di.dli_fname) return;
@@ -173,7 +243,25 @@ static void encore15_patch_image_weaks(const struct mach_header *header, intptr_
                 if (ref.bind && !ref.addend && !ref.reserved && ref.ordinal < fh->imports_count &&
                     !(slot_addr & 7) && slot_addr + 8 <= seg_end) {
                     uintptr_t current_val = *(const uintptr_t *)slot_addr;
-                    if (current_val == 0) {
+                    if (ref.ordinal == default_actor_dealloc_ord) {
+                        uintptr_t replacement = (uintptr_t)&encore15_defaultActor_deallocate;
+                        if (current_val && current_val != replacement) {
+                            encore15_default_actor_dealloc_fn expected_orig = NULL;
+                            __atomic_compare_exchange_n(&gEncore15OrigDefaultActorDealloc, &expected_orig,
+                                                        (encore15_default_actor_dealloc_fn)current_val,
+                                                        false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+                        }
+                        if (current_val != replacement && encore15_ensure_writable(slot_addr, &last_writable_page)) {
+                            uintptr_t expected = current_val;
+                            if (__atomic_compare_exchange_n((uintptr_t *)slot_addr, &expected, replacement,
+                                                            false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+                                char buf[160];
+                                snprintf(buf, sizeof(buf), "[ActorFix] rebound _swift_defaultActor_deallocate slot=%p orig=%p",
+                                         (void *)slot_addr, (void *)current_val);
+                                encore15_weakfix_diag_log(buf);
+                            }
+                        }
+                    } else if (current_val == 0) {
                         uint32_t ord = ref.ordinal;
                         uintptr_t val = resolved[ord];
                         if (val == 0) {
