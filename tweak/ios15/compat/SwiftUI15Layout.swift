@@ -24,17 +24,23 @@ internal final class _EncoreLayoutPlacementBox {
     var sizes: [Int: CGSize] = [:]
 }
 
+internal final class _EncoreDimsBox: @unchecked Sendable {
+    var byIndex: [Int: ViewDimensions] = [:]
+    var lastAny: ViewDimensions?
+}
+
 public struct LayoutSubview: Equatable {
     internal var _index: Int = 0
     internal var _measuredSize: CGSize = .zero
     internal weak var _box: _EncoreLayoutPlacementBox?
-    private var _dims: ViewDimensions?
+    internal var _dims: ViewDimensions?
     public var priority: Double { 0 }
 
-    internal init(index: Int, measuredSize: CGSize, box: _EncoreLayoutPlacementBox?) {
+    internal init(index: Int = 0, measuredSize: CGSize = .zero, box: _EncoreLayoutPlacementBox? = nil, dims: ViewDimensions? = nil) {
         self._index = index
         self._measuredSize = measuredSize
         self._box = box
+        self._dims = dims
     }
 
     public func sizeThatFits(_ proposal: SwiftUI.ProposedViewSize) -> CGSize {
@@ -86,17 +92,53 @@ public struct LayoutSubview: Equatable {
 }
 
 public struct LayoutSubviews: RandomAccessCollection, Equatable {
+    public typealias Element = EncoreLayout15::LayoutSubview
+    public typealias Index = Int
+    public typealias SubSequence = EncoreLayout15::LayoutSubviews
+
     public var layoutDirection: LayoutDirection = .leftToRight
     internal var items: [EncoreLayout15::LayoutSubview] = []
+    internal var _start: Int = 0
+    internal var _end: Int = 0
+
     internal init(items: [EncoreLayout15::LayoutSubview] = [], layoutDirection: LayoutDirection = .leftToRight) {
         self.items = items
         self.layoutDirection = layoutDirection
+        self._start = 0
+        self._end = items.count
     }
-    public var startIndex: Int { 0 }
-    public var endIndex: Int { items.count }
-    public subscript(index: Int) -> EncoreLayout15::LayoutSubview { items[index] }
+
+    internal init(items: [EncoreLayout15::LayoutSubview], start: Int, end: Int, layoutDirection: LayoutDirection) {
+        self.items = items
+        self.layoutDirection = layoutDirection
+        let clampedStart = Swift.max(0, Swift.min(start, items.count))
+        let clampedEnd = Swift.max(clampedStart, Swift.min(end, items.count))
+        self._start = clampedStart
+        self._end = clampedEnd
+    }
+
+    public var startIndex: Int { _start }
+    public var endIndex: Int { _end }
+
+    public subscript(index: Int) -> EncoreLayout15::LayoutSubview {
+        guard index >= 0 && index < items.count else {
+            return EncoreLayout15::LayoutSubview()
+        }
+        return items[index]
+    }
+
+    public subscript(bounds: Range<Int>) -> EncoreLayout15::LayoutSubviews {
+        EncoreLayout15::LayoutSubviews(
+            items: items,
+            start: bounds.lowerBound,
+            end: bounds.upperBound,
+            layoutDirection: layoutDirection
+        )
+    }
+
     public static func == (lhs: EncoreLayout15::LayoutSubviews, rhs: EncoreLayout15::LayoutSubviews) -> Bool {
-        lhs.items == rhs.items
+        guard lhs._start == rhs._start && lhs._end == rhs._end else { return false }
+        return lhs.items[lhs._start..<lhs._end] == rhs.items[rhs._start..<rhs._end]
     }
 }
 
@@ -241,6 +283,7 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
     let children: _VariadicView.Children
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var childSizes: [Int: CGSize] = [:]
+    @State private var dimsBox = _EncoreDimsBox()
 
     private func computeLayout() -> (CGSize?, [Int: CGPoint], [Int: CGSize]) {
         let count = children.count
@@ -255,7 +298,8 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
         for idx in 0..<count {
             let sz = childSizes[idx] ?? .zero
             if sz.width > maxW { maxW = sz.width }
-            subs.append(EncoreLayout15::LayoutSubview(index: idx, measuredSize: sz, box: box))
+            let d = dimsBox.byIndex[idx] ?? dimsBox.lastAny
+            subs.append(EncoreLayout15::LayoutSubview(index: idx, measuredSize: sz, box: box, dims: d))
         }
         let subviews = EncoreLayout15::LayoutSubviews(items: subs, layoutDirection: layoutDirection)
         var cache = layout.makeCache(subviews: subviews)
@@ -282,11 +326,17 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
     var body: some View {
         let (containerSize, origins, placedSizes) = computeLayout()
         let indexed = Array(children.enumerated())
+        let cacheBox = dimsBox
         ZStack(alignment: .topLeading) {
             ForEach(indexed, id: \.element.id) { idx, child in
                 let origin = origins[idx] ?? .zero
                 let pSize = placedSizes[idx]
                 child
+                    .alignmentGuide(.leading) { d in
+                        cacheBox.byIndex[idx] = d
+                        cacheBox.lastAny = d
+                        return d[.leading]
+                    }
                     .background(
                         GeometryReader { g in
                             Color.clear.preference(key: _EncoreChildSizeKey.self, value: [idx: g.size])
