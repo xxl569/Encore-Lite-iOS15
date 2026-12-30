@@ -14,31 +14,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 typedef void (*encore15_default_actor_dealloc_fn)(void *);
 static encore15_default_actor_dealloc_fn gEncore15OrigDefaultActorDealloc = NULL;
-
-static void encore15_weakfix_diag_log(const char *msg) {
-    static int sLogCount = 0;
-    if (!msg) return;
-    if (__atomic_load_n(&sLogCount, __ATOMIC_RELAXED) >= 12) return;
-    const char *tmp = getenv("TMPDIR");
-    if (!tmp || !tmp[0]) return;
-    char flagPath[512];
-    snprintf(flagPath, sizeof(flagPath), "%s/encore-log-layout", tmp);
-    if (access(flagPath, F_OK) != 0) return;
-    if (__atomic_fetch_add(&sLogCount, 1, __ATOMIC_RELAXED) >= 12) return;
-    char logPath[512];
-    snprintf(logPath, sizeof(logPath), "%s/encore_layout.log", tmp);
-    FILE *f = fopen(logPath, "a");
-    if (!f) return;
-    fprintf(f, "%s\n", msg);
-    fclose(f);
-}
 
 // iOS 15.6.1 的 libswift_Concurrency.dylib 中，swift_defaultActor_deallocate 直接调用
 // swift_deallocObject 绕过了 objc_destructInstance / objc_clear_deallocating，导致指向
@@ -55,12 +36,6 @@ static void encore15_defaultActor_deallocate(void *actor) {
                 __atomic_store_n(&sCxxDtorSel, cxxSel, __ATOMIC_RELEASE);
             }
             if (!class_respondsToSelector(cls, cxxSel)) {
-                const char *cname = class_getName(cls);
-                if (cname && strstr(cname, "LiveAudioOutput")) {
-                    char buf[224];
-                    snprintf(buf, sizeof(buf), "[ActorFix] destruct cls=%s ptr=%p", cname, actor);
-                    encore15_weakfix_diag_log(buf);
-                }
                 objc_destructInstance((id)actor);
             }
         }
@@ -253,13 +228,8 @@ static void encore15_patch_image_weaks(const struct mach_header *header, intptr_
                         }
                         if (current_val != replacement && encore15_ensure_writable(slot_addr, &last_writable_page)) {
                             uintptr_t expected = current_val;
-                            if (__atomic_compare_exchange_n((uintptr_t *)slot_addr, &expected, replacement,
-                                                            false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
-                                char buf[160];
-                                snprintf(buf, sizeof(buf), "[ActorFix] rebound _swift_defaultActor_deallocate slot=%p orig=%p",
-                                         (void *)slot_addr, (void *)current_val);
-                                encore15_weakfix_diag_log(buf);
-                            }
+                            __atomic_compare_exchange_n((uintptr_t *)slot_addr, &expected, replacement,
+                                                        false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
                         }
                     } else if (current_val == 0) {
                         uint32_t ord = ref.ordinal;

@@ -547,58 +547,9 @@ MetadataResponse instantiate(MetadataRequest request, const void *const *argumen
   return MetadataResponse{metadata, MetadataState::Complete};
 }
 
-static int encoreOpenNullMetaLog(void);
-static const char *encoreSafeCtxName(const void *desc);
-static void encoreFormatAddr(const void *addr, char *buf, size_t len);
-
-static const char *encoreMetaNameSafe(const void *arg) {
-  if (!arg) return "NULL";
-  if ((uintptr_t)arg < 0x10000) return "small";
-  auto *m = reinterpret_cast<const Metadata *>(arg);
-  auto kind = m->getKind();
-  if (kind == MetadataKind::Struct || kind == MetadataKind::Enum ||
-      kind == MetadataKind::Optional || kind == MetadataKind::Class) {
-    if (const char *n = encoreSafeCtxName(m->getTypeContextDescriptor())) return n;
-  }
-  return "meta";
-}
-
 SWIFT_CC(swift) MetadataResponse hookedGetGenericMetadata(MetadataRequest request, const void *const *arguments,
                                                           const TypeContextDescriptor *description) {
   if (!description) return MetadataResponse{nullptr, MetadataState::Complete};
-  if (arguments) {
-    if (const auto *gc = description->getGenericContext()) {
-      unsigned nkey = gc->getGenericContextHeader().NumKeyArguments;
-      unsigned nparams = gc->getGenericContextHeader().NumParams;
-      unsigned check = nkey < 16 ? nkey : 16;
-      for (unsigned i = 0; i < check; i++) {
-        if (arguments[i] == nullptr) {
-          static int logged = 0;
-          if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 32) {
-            int fd = encoreOpenNullMetaLog();
-            if (fd >= 0) {
-              const char *tname = encoreSafeCtxName(description);
-              const char *a0 = (nkey > 0 && 0 < nparams) ? encoreMetaNameSafe(arguments[0]) : "-";
-              const char *a1 = (nkey > 1 && 1 < nparams) ? encoreMetaNameSafe(arguments[1]) : "-";
-              char cl[160] = "?";
-              encoreFormatAddr(__builtin_return_address(0), cl, sizeof(cl));
-              dprintf(fd, "GEN_NULLARG type=%s nkey=%u nparams=%u null_i=%u a0=%s a1=%s caller=%s\n",
-                      tname ? tname : "?", nkey, nparams, i, a0, a1, cl);
-              void *bt[12] = {};
-              int nbt = backtrace(bt, 12);
-              for (int k = 1; k < nbt; k++) {
-                char fl[160] = "?";
-                encoreFormatAddr(bt[k], fl, sizeof(fl));
-                dprintf(fd, "  BT#%d %s\n", k, fl);
-              }
-              close(fd);
-            }
-          }
-          break;
-        }
-      }
-    }
-  }
   if (needsOwnInstantiation(description)) return instantiate(request, arguments, description);
   return originalGetGenericMetadata(request, arguments, description);
 }
@@ -656,108 +607,6 @@ void *afterAuthentication(void *fn) {
   return fn;
 }
 
-static int encoreOpenNullMetaLog(void) {
-  char path[512];
-  const char *td = getenv("TMPDIR");
-  if (td && td[0]) {
-    size_t n = strlen(td);
-    snprintf(path, sizeof(path), "%s%sencore_nullmeta.log", td, td[n - 1] == '/' ? "" : "/");
-    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
-    if (fd >= 0) return fd;
-  }
-  return -1;
-}
-
-static const char *encoreRelPtrSafe(const void *field) {
-  int32_t v = 0;
-  memcpy(&v, field, sizeof(v));
-  return v ? (const char *)field + v : nullptr;
-}
-
-static const char *encoreSafeCtxName(const void *desc) {
-  if (!desc || (uintptr_t)desc < 0x10000) return nullptr;
-  uint32_t flags = 0;
-  memcpy(&flags, desc, sizeof(flags));
-  uint32_t kind = flags & 0x1fu;
-  if (kind == 0 || (kind >= 16 && kind <= 18)) return encoreRelPtrSafe((const char *)desc + 8);
-  return nullptr;
-}
-
-static void encoreFormatAddr(const void *addr, char *buf, size_t len) {
-  Dl_info info = {};
-  if (addr && dladdr(addr, &info) && info.dli_fname) {
-    const char *sl = strrchr(info.dli_fname, '/');
-    const char *img = sl ? sl + 1 : info.dli_fname;
-    unsigned long off = (unsigned long)((uintptr_t)addr - (uintptr_t)info.dli_fbase);
-    if (info.dli_sname) snprintf(buf, len, "%s+0x%lx(%s)", img, off, info.dli_sname);
-    else snprintf(buf, len, "%s+0x%lx", img, off);
-  } else {
-    snprintf(buf, len, "%p", addr);
-  }
-}
-
-using GetATWFn = SWIFT_CC(swift) MetadataResponse (*)(MetadataRequest, WitnessTable *, const Metadata *, const void *, const void *);
-using GetOpaqueFn = SWIFT_CC(swift) MetadataResponse (*)(MetadataRequest, const void *const *, const void *, unsigned);
-static GetATWFn originalGetATW = nullptr;
-static GetOpaqueFn originalGetOpaque = nullptr;
-static GetOpaqueFn originalGetOpaque2 = nullptr;
-
-SWIFT_CC(swift) MetadataResponse hookedGetATW(MetadataRequest req, WitnessTable *wtable,
-                                              const Metadata *conforming, const void *reqBase, const void *assoc) {
-  MetadataResponse res = originalGetATW(req, wtable, conforming, reqBase, assoc);
-  if (!res.Value) {
-    static int logged = 0;
-    if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 32) {
-      int fd = encoreOpenNullMetaLog();
-      if (fd >= 0) {
-        const char *cname = "?";
-        if (conforming) {
-          auto kind = conforming->getKind();
-          if (kind == MetadataKind::Struct || kind == MetadataKind::Enum || kind == MetadataKind::Optional || kind == MetadataKind::Class) {
-            if (const char *n = encoreSafeCtxName(conforming->getTypeContextDescriptor())) cname = n;
-          }
-        }
-        char cl[160] = "?", rl[160] = "?";
-        encoreFormatAddr(__builtin_return_address(0), cl, sizeof(cl));
-        encoreFormatAddr(reqBase, rl, sizeof(rl));
-        long idx = (reqBase && assoc) ? (long)(((const char *)assoc - (const char *)reqBase) / 8) : -1;
-        dprintf(fd, "ATW_NULL state=0x%zx conforming=%s idx=%ld reqBase=%s assoc=%p caller=%s\n",
-                (size_t)res.State, cname, idx, rl, assoc, cl);
-        close(fd);
-      }
-    }
-  }
-  return res;
-}
-
-SWIFT_CC(swift) MetadataResponse hookedGetOpaqueCommon(GetOpaqueFn orig, const char *tag, MetadataRequest req,
-                                                       const void *const *args, const void *desc, unsigned idx,
-                                                       const void *caller) {
-  MetadataResponse res = orig(req, args, desc, idx);
-  if (!res.Value) {
-    static int logged = 0;
-    if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 32) {
-      int fd = encoreOpenNullMetaLog();
-      if (fd >= 0) {
-        char dl[160] = "?", cl[160] = "?";
-        encoreFormatAddr(desc, dl, sizeof(dl));
-        encoreFormatAddr(caller, cl, sizeof(cl));
-        dprintf(fd, "%s state=0x%zx idx=%u desc=%s caller=%s\n", tag, (size_t)res.State, idx, dl, cl);
-        close(fd);
-      }
-    }
-  }
-  return res;
-}
-
-SWIFT_CC(swift) MetadataResponse hookedGetOpaque(MetadataRequest req, const void *const *args, const void *desc, unsigned idx) {
-  return hookedGetOpaqueCommon(originalGetOpaque, "OPAQUE_NULL", req, args, desc, idx, __builtin_return_address(0));
-}
-
-SWIFT_CC(swift) MetadataResponse hookedGetOpaque2(MetadataRequest req, const void *const *args, const void *desc, unsigned idx) {
-  return hookedGetOpaqueCommon(originalGetOpaque2, "OPAQUE2_NULL", req, args, desc, idx, __builtin_return_address(0));
-}
-
 __attribute__((constructor)) void installGenericMetadataHook() {
   if (originalGetGenericMetadata) return;
   void *core = dlopen("/usr/lib/swift/libswiftCore.dylib", RTLD_LAZY | RTLD_NOLOAD);
@@ -769,14 +618,6 @@ __attribute__((constructor)) void installGenericMetadataHook() {
   void *tables = core ? afterAuthentication(followTailBranches(dlsym(core, "swift_getWitnessTable"))) : nullptr;
   if (!hook) originalGetWitnessTable = reinterpret_cast<decltype(originalGetWitnessTable)>(tables);
   if (tables && hook) hook(tables, (void *)hookedGetWitnessTable, (void **)&originalGetWitnessTable);
-  if (core && hook) {
-    if (void *atw = followTailBranches(dlsym(core, "swift_getAssociatedTypeWitness")))
-      hook(atw, (void *)hookedGetATW, (void **)&originalGetATW);
-    if (void *opq = followTailBranches(dlsym(core, "swift_getOpaqueTypeMetadata")))
-      hook(opq, (void *)hookedGetOpaque, (void **)&originalGetOpaque);
-    if (void *opq2 = followTailBranches(dlsym(core, "swift_getOpaqueTypeMetadata2")))
-      hook(opq2, (void *)hookedGetOpaque2, (void **)&originalGetOpaque2);
-  }
 }
 } // namespace
 

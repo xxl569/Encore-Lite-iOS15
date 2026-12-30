@@ -290,25 +290,6 @@ static void encore15_register_tv_for_tlm(id tlm, UITextView *tv) {
     encore15_register_tv_for_owner(tlm, kEncore15TLMTextViewsKey, tv);
 }
 
-static void encore15_stream_diag_log_bucket(int bucket, NSString *line) {
-    static int sCounts[2] = {0, 0};
-    int limit = (bucket == 0) ? 12 : 45;
-    int idx = (bucket == 0) ? 0 : 1;
-    if (sCounts[idx] >= limit) return;
-    NSString *flag = [NSTemporaryDirectory() stringByAppendingPathComponent:@"encore-log-layout"];
-    if (access(flag.fileSystemRepresentation, F_OK) != 0) return;
-    sCounts[idx]++;
-    NSString *logPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"encore_layout.log"];
-    FILE *f = fopen(logPath.fileSystemRepresentation, "a");
-    if (!f) return;
-    fprintf(f, "%s\n", line.UTF8String);
-    fclose(f);
-}
-
-static void encore15_stream_diag_log(NSString *line) {
-    encore15_stream_diag_log_bucket(0, line);
-}
-
 static UIView *encore15_find_hosting_view(UIView *view, int depth) {
     if (!view || depth > 5) return nil;
     const char *cname = object_getClassName(view);
@@ -358,7 +339,6 @@ static void encore15_mark_textviews_in_subtree(UIView *view, UIView *stopAt, int
             }
         }
         [tv setNeedsLayout];
-        [tv setNeedsDisplay];
         return;
     }
     for (UIView *sub in view.subviews) {
@@ -432,11 +412,6 @@ static void encore15_schedule_cv_self_sizing(UICollectionView *cv, NSArray<NSInd
                             }
                             BOOL should = [layout shouldInvalidateLayoutForPreferredLayoutAttributes:prefAttr
                                                                               withOriginalAttributes:origAttr];
-                            encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[StreamCell] ip=%ld-%ld orig=(%.1f,%.1f) pref=(%.1f,%.1f) hvFit=%.1f should=%d",
-                                (long)ip.section, (long)ip.item,
-                                origAttr.size.width, origAttr.size.height,
-                                prefAttr.size.width, prefAttr.size.height,
-                                hvFitH, should ? 1 : 0]);
                             if (should) {
                                 UICollectionViewLayoutInvalidationContext *ctx =
                                     [layout invalidationContextForPreferredLayoutAttributes:prefAttr
@@ -499,8 +474,6 @@ static void encore15_notify_tv_height_change(UITextView *tv, BOOL forceSelfSizin
     if (cell && cv) {
         NSIndexPath *ip = [cv indexPathForCell:cell];
         if (ip) {
-            encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[StreamTV] cls=%@ len=%lu oldH=%.1f fitH=%.1f ip=%ld-%ld",
-                NSStringFromClass(tv.class), (unsigned long)tv.attributedText.length, tv.bounds.size.height, fitH, (long)ip.section, (long)ip.item]);
             encore15_schedule_cv_self_sizing(cv, @[ip]);
         }
     }
@@ -522,8 +495,7 @@ static void encore15_sync_tcs_to_views(id tcs, NSAttributedString *explicitAttr,
         }
     }
     NSAttributedString *snapshot = srcAttr ? [srcAttr copy] : nil;
-    encore15_stream_diag_log([NSString stringWithFormat:@"[StreamTCS:%s] views=%lu len=%lu",
-        tag ?: "sync", (unsigned long)views.count, (unsigned long)snapshot.length]);
+    (void)tag;
     void (^applyAll)(void) = ^{
         static BOOL inSync = NO;
         if (inSync) return;
@@ -600,19 +572,7 @@ static void encore15_apply_tlm_render_op(id tlm, int op, id name, id value, id a
     SEL rmTmpSel = sel_registerName("removeTemporaryAttribute:forCharacterRange:");
     SEL setTmpSel = sel_registerName("setTemporaryAttributes:forCharacterRange:");
     BOOL hasTemp = views.firstObject.layoutManager && [views.firstObject.layoutManager respondsToSelector:addTmpSel];
-    NSString *valDesc = @"nil";
-    if ([valKeep isKindOfClass:[UIColor class]]) {
-        CGFloat alpha = -1.0;
-        [(UIColor *)valKeep getRed:NULL green:NULL blue:NULL alpha:&alpha];
-        if (alpha < 0) [(UIColor *)valKeep getWhite:NULL alpha:&alpha];
-        valDesc = [NSString stringWithFormat:@"Color(a=%.2f)", alpha];
-    } else if (valKeep) {
-        valDesc = NSStringFromClass([valKeep class]);
-    }
-    encore15_stream_diag_log([NSString stringWithFormat:@"[StreamTLM:%s] op=%d tmp=%d name=%@ val=%@ r=(%ld,%ld) maxLen=%lu",
-        tag ?: "op", op, hasTemp ? 1 : 0, nameCopy ?: @"-", valDesc,
-        (long)(rawRange.location == NSNotFound ? -1 : (NSInteger)rawRange.location),
-        (long)rawRange.length, (unsigned long)maxLen]);
+    (void)tag;
     void (^apply)(void) = ^{
         if (inRenderSync) return;
         inRenderSync = YES;
@@ -621,6 +581,7 @@ static void encore15_apply_tlm_render_op(id tlm, int op, id name, id value, id a
                 NSLayoutManager *lm = tv.layoutManager;
                 NSTextStorage *ts = tv.textStorage;
                 NSUInteger tvLen = ts ? ts.length : 0;
+                BOOL usedTemp = NO;
                 if (lm && tvLen > 0 && rawRange.location != NSNotFound && rawRange.location < tvLen && rawRange.length > 0) {
                     NSRange r = rawRange;
                     if (r.location + r.length > tvLen) {
@@ -628,6 +589,7 @@ static void encore15_apply_tlm_render_op(id tlm, int op, id name, id value, id a
                     }
                     @try {
                         if ([lm respondsToSelector:addTmpSel] && [lm respondsToSelector:rmTmpSel]) {
+                            usedTemp = YES;
                             if (op == 1 && nameCopy) {
                                 if (valKeep) {
                                     ((void (*)(id, SEL, id, id, NSRange))objc_msgSend)(lm, addTmpSel, nameCopy, valKeep, r);
@@ -678,7 +640,9 @@ static void encore15_apply_tlm_render_op(id tlm, int op, id name, id value, id a
                         }
                     } @catch (NSException *ex) { (void)ex; }
                 }
-                encore15_display_textview_tree(tv, 0);
+                if (!usedTemp) {
+                    encore15_display_textview_tree(tv, 0);
+                }
             }
         } @finally {
             inRenderSync = NO;
@@ -695,7 +659,7 @@ static void encore15_apply_tlm_render_op(id tlm, int op, id name, id value, id a
 static void encore15_nudge_tlm_views(id tlm, const char *tag) {
     NSArray<UITextView *> *views = encore15_copy_tvs_for_owner(tlm, kEncore15TLMTextViewsKey);
     if (views.count == 0) return;
-    encore15_stream_diag_log([NSString stringWithFormat:@"[StreamTLM:%s] views=%lu", tag ?: "nudge", (unsigned long)views.count]);
+    (void)tag;
     void (^nudge)(void) = ^{
         for (UITextView *tv in views) {
             encore15_display_textview_tree(tv, 0);
@@ -819,21 +783,36 @@ static id __attribute__((ns_returns_retained)) encore15_tv_initWithFrame_textCon
 }
 
 static void encore15_tv_setAttributedText(UITextView *self, SEL _cmd, NSAttributedString *attr) {
+    BOOL isMain = [NSThread isMainThread];
+    BOOL isTK2 = (objc_getAssociatedObject(self, kEncore15TLMKey) != nil);
+    NSString *oldStr = nil;
+    if (isMain && isTK2 && self.textStorage.length > 0) {
+        oldStr = [self.textStorage.string copy];
+    }
     if (gEncore15OrigTVSetAttr) {
         gEncore15OrigTVSetAttr(self, _cmd, attr);
     }
     static BOOL inSetAttr = NO;
-    if (inSetAttr || ![NSThread isMainThread]) return;
+    if (inSetAttr || !isMain) return;
     inSetAttr = YES;
     @try {
-        if (objc_getAssociatedObject(self, kEncore15TLMKey) && self.layoutManager && self.textStorage.length > 0) {
+        NSUInteger newLen = self.textStorage.length;
+        if (isTK2 && self.layoutManager && newLen > 0) {
             SEL rmTmpSel = sel_registerName("removeTemporaryAttribute:forCharacterRange:");
             if ([self.layoutManager respondsToSelector:rmTmpSel]) {
-                @try {
-                    ((void (*)(id, SEL, id, NSRange))objc_msgSend)(
-                        self.layoutManager, rmTmpSel, NSForegroundColorAttributeName, NSMakeRange(0, self.textStorage.length)
-                    );
-                } @catch (NSException *ex) { (void)ex; }
+                // 同一条消息流式追加时保留旧前缀正在进行的淡入临时属性，避免语音逐词揭示时文字闪跳顿挫
+                BOOL isAppend = (oldStr.length > 0 && newLen > oldStr.length &&
+                                 [self.textStorage.string hasPrefix:oldStr]);
+                NSRange clearRange = isAppend
+                    ? NSMakeRange(oldStr.length, newLen - oldStr.length)
+                    : NSMakeRange(0, newLen);
+                if (clearRange.length > 0) {
+                    @try {
+                        ((void (*)(id, SEL, id, NSRange))objc_msgSend)(
+                            self.layoutManager, rmTmpSel, NSForegroundColorAttributeName, clearRange
+                        );
+                    } @catch (NSException *ex) { (void)ex; }
+                }
             }
         }
         encore15_notify_tv_height_change(self, NO);
@@ -898,8 +877,6 @@ static void encore15_cv_reconfigureItemsAtIndexPaths(UICollectionView *self, SEL
         gEncore15OrigCVReconfigure(self, _cmd, indexPaths);
     }
     if (indexPaths.count > 0 && [NSThread isMainThread] && self.window) {
-        encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[StreamCV] reconfigure count=%lu first=%ld-%ld",
-            (unsigned long)indexPaths.count, (long)indexPaths.firstObject.section, (long)indexPaths.firstObject.item]);
         encore15_schedule_cv_self_sizing(self, indexPaths);
     }
 }
@@ -949,8 +926,6 @@ static void encore15_cell_layoutSubviews(UICollectionViewCell *self, SEL _cmd) {
     if (!cv) return;
     NSIndexPath *ip = [cv indexPathForCell:self];
     if (ip) {
-        encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[StreamHV] ip=%ld-%ld hvH=%.1f fitH=%.1f cellH=%.1f",
-            (long)ip.section, (long)ip.item, hv.bounds.size.height, fitH, self.bounds.size.height]);
         encore15_schedule_cv_self_sizing(cv, @[ip]);
     }
 }
@@ -965,8 +940,6 @@ static void encore15_voice_captions_setDelegate(id self, SEL _cmd, id delegate) 
     if (!gEncore15OrigVoiceCaptionsSetDelegate) return;
     SEL reqSel = sel_registerName("voiceCaptionsDataDidChange");
     if (delegate && !encore15_obj_responds_safe(delegate, reqSel)) {
-        encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[VoiceGuard] reject setDelegate cls=%s",
-            object_getClassName(delegate) ?: "?"]);
         gEncore15OrigVoiceCaptionsSetDelegate(self, _cmd, nil);
         return;
     }
@@ -979,8 +952,6 @@ static void encore15_voice_captions_notifyDataChange(id self, SEL _cmd) {
     SEL reqSel = sel_registerName("voiceCaptionsDataDidChange");
     id d = encore15_obj_responds_safe(self, delSel) ? ((id (*)(id, SEL))objc_msgSend)(self, delSel) : nil;
     if (d && !encore15_obj_responds_safe(d, reqSel)) {
-        encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[VoiceGuard] skip notifyDataChange cls=%s",
-            object_getClassName(d) ?: "?"]);
         return;
     }
     gEncore15OrigVoiceCaptionsNotify(self, _cmd);
@@ -992,8 +963,6 @@ static void encore15_voice_captions_handleWord(id self, SEL _cmd, double duratio
     SEL reqSel = sel_registerName("voiceCaptionsDataSource:didUpdatePlaybackStatusWithIsPlaying:currentSegmentDuration:");
     id d = encore15_obj_responds_safe(self, delSel) ? ((id (*)(id, SEL))objc_msgSend)(self, delSel) : nil;
     if (d && !encore15_obj_responds_safe(d, reqSel)) {
-        encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[VoiceGuard] skip handleWord cls=%s",
-            object_getClassName(d) ?: "?"]);
         return;
     }
     gEncore15OrigVoiceCaptionsHandleWord(self, _cmd, duration, startTime);
@@ -1093,12 +1062,6 @@ static UIView *encore15_passthrough_hitTest(UIView *self, SEL _cmd, CGPoint poin
         if (!encore15_hosting_has_real_layer_hit(hit, ptInHost)) {
             shouldPass = YES;
         }
-    }
-    static int sHitLogCount = 0;
-    if (sHitLogCount < 12) {
-        sHitLogCount++;
-        encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[PassthroughHit] pt=(%.0f,%.0f) raw=%s sz=(%.0f,%.0f) pass=%d",
-            point.x, point.y, cname ?: "?", hit.bounds.size.width, hit.bounds.size.height, shouldPass ? 1 : 0]);
     }
     return shouldPass ? nil : hit;
 }
