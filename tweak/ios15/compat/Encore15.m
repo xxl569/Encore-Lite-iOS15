@@ -138,6 +138,7 @@ static const void *kEncore15TLMKey = &kEncore15TLMKey;
 static const void *kEncore15TCSKey = &kEncore15TCSKey;
 static const void *kEncore15TCSTextViewsKey = &kEncore15TCSTextViewsKey;
 static const void *kEncore15TLMTextViewsKey = &kEncore15TLMTextViewsKey;
+static const void *kEncore15TVBaseColorKey = &kEncore15TVBaseColorKey;
 static const void *kEncore15CVPendingIPsKey = &kEncore15CVPendingIPsKey;
 static const void *kEncore15CVScheduledKey = &kEncore15CVScheduledKey;
 static os_unfair_lock gEncore15TextLock = OS_UNFAIR_LOCK_INIT;
@@ -489,6 +490,8 @@ static NSRange encore15_tlm_range_to_nsrange(id tlm, id textRange, NSUInteger tv
 }
 
 static void encore15_apply_tlm_render_op(id tlm, int op, id name, id value, id attrs, id textRange, const char *tag) {
+    static BOOL inRenderSync = NO;
+    if (inRenderSync) return;
     NSArray<UITextView *> *views = encore15_copy_tvs_for_owner(tlm, kEncore15TLMTextViewsKey);
     if (views.count == 0) return;
     // 在调用线程先把 TextKit 2 NSTextRange 转成字符偏移，避免异步后 textRange 失效
@@ -501,40 +504,100 @@ static void encore15_apply_tlm_render_op(id tlm, int op, id name, id value, id a
     id nameCopy = [name copy];
     id valKeep = value;
     NSDictionary *attrsCopy = [attrs isKindOfClass:[NSDictionary class]] ? [attrs copy] : nil;
-    encore15_stream_diag_log([NSString stringWithFormat:@"[StreamTLM:%s] op=%d name=%@ val=%@ r=(%ld,%ld) maxLen=%lu",
-        tag ?: "op", op, nameCopy ?: @"-", valKeep ? NSStringFromClass([valKeep class]) : @"nil",
+    SEL addTmpSel = sel_registerName("addTemporaryAttribute:value:forCharacterRange:");
+    SEL rmTmpSel = sel_registerName("removeTemporaryAttribute:forCharacterRange:");
+    SEL setTmpSel = sel_registerName("setTemporaryAttributes:forCharacterRange:");
+    BOOL hasTemp = views.firstObject.layoutManager && [views.firstObject.layoutManager respondsToSelector:addTmpSel];
+    NSString *valDesc = @"nil";
+    if ([valKeep isKindOfClass:[UIColor class]]) {
+        CGFloat alpha = -1.0;
+        [(UIColor *)valKeep getRed:NULL green:NULL blue:NULL alpha:&alpha];
+        if (alpha < 0) [(UIColor *)valKeep getWhite:NULL alpha:&alpha];
+        valDesc = [NSString stringWithFormat:@"Color(a=%.2f)", alpha];
+    } else if (valKeep) {
+        valDesc = NSStringFromClass([valKeep class]);
+    }
+    encore15_stream_diag_log([NSString stringWithFormat:@"[StreamTLM:%s] op=%d tmp=%d name=%@ val=%@ r=(%ld,%ld) maxLen=%lu",
+        tag ?: "op", op, hasTemp ? 1 : 0, nameCopy ?: @"-", valDesc,
         (long)(rawRange.location == NSNotFound ? -1 : (NSInteger)rawRange.location),
         (long)rawRange.length, (unsigned long)maxLen]);
     void (^apply)(void) = ^{
-        for (UITextView *tv in views) {
-            NSLayoutManager *lm = tv.layoutManager;
-            NSUInteger tvLen = tv.textStorage ? tv.textStorage.length : 0;
-            if (lm && tvLen > 0 && rawRange.location != NSNotFound && rawRange.location < tvLen && rawRange.length > 0) {
-                NSRange r = rawRange;
-                if (r.location + r.length > tvLen) {
-                    r.length = tvLen - r.location;
-                }
-                @try {
-                    if (op == 1 && nameCopy) {
-                        if (valKeep) {
-                            [lm addTemporaryAttribute:nameCopy value:valKeep forCharacterRange:r];
-                        } else {
-                            [lm removeTemporaryAttribute:nameCopy forCharacterRange:r];
-                        }
-                    } else if (op == 2 && nameCopy) {
-                        [lm removeTemporaryAttribute:nameCopy forCharacterRange:r];
-                    } else if (op == 3) {
-                        [lm setTemporaryAttributes:(attrsCopy ?: @{}) forCharacterRange:r];
+        if (inRenderSync) return;
+        inRenderSync = YES;
+        @try {
+            for (UITextView *tv in views) {
+                NSLayoutManager *lm = tv.layoutManager;
+                NSTextStorage *ts = tv.textStorage;
+                NSUInteger tvLen = ts ? ts.length : 0;
+                if (lm && tvLen > 0 && rawRange.location != NSNotFound && rawRange.location < tvLen && rawRange.length > 0) {
+                    NSRange r = rawRange;
+                    if (r.location + r.length > tvLen) {
+                        r.length = tvLen - r.location;
                     }
-                    [lm invalidateDisplayForCharacterRange:r];
-                } @catch (NSException *ex) { (void)ex; }
+                    @try {
+                        if ([lm respondsToSelector:addTmpSel] && [lm respondsToSelector:rmTmpSel]) {
+                            if (op == 1 && nameCopy) {
+                                if (valKeep) {
+                                    ((void (*)(id, SEL, id, id, NSRange))objc_msgSend)(lm, addTmpSel, nameCopy, valKeep, r);
+                                } else {
+                                    ((void (*)(id, SEL, id, NSRange))objc_msgSend)(lm, rmTmpSel, nameCopy, r);
+                                }
+                            } else if (op == 2 && nameCopy) {
+                                ((void (*)(id, SEL, id, NSRange))objc_msgSend)(lm, rmTmpSel, nameCopy, r);
+                            } else if (op == 3 && [lm respondsToSelector:setTmpSel]) {
+                                ((void (*)(id, SEL, id, NSRange))objc_msgSend)(lm, setTmpSel, (attrsCopy ?: @{}), r);
+                            }
+                            [lm invalidateDisplayForCharacterRange:r];
+                        } else if (ts) {
+                            // iOS 15 UIKit NSLayoutManager 无 temporaryAttributes 时，直接安全更新 textStorage 属性
+                            if (op == 1 && nameCopy) {
+                                if ([nameCopy isEqualToString:NSForegroundColorAttributeName] && [valKeep isKindOfClass:[UIColor class]]) {
+                                    CGFloat a = 0;
+                                    if (![(UIColor *)valKeep getRed:NULL green:NULL blue:NULL alpha:&a]) {
+                                        [(UIColor *)valKeep getWhite:NULL alpha:&a];
+                                    }
+                                    if (a >= 0.85) {
+                                        objc_setAssociatedObject(tv, kEncore15TVBaseColorKey, valKeep, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                                    }
+                                }
+                                [ts beginEditing];
+                                if (valKeep) {
+                                    [ts addAttribute:nameCopy value:valKeep range:r];
+                                } else {
+                                    [ts removeAttribute:nameCopy range:r];
+                                }
+                                [ts endEditing];
+                            } else if (op == 2 && nameCopy) {
+                                [ts beginEditing];
+                                if ([nameCopy isEqualToString:NSForegroundColorAttributeName]) {
+                                    UIColor *baseColor = objc_getAssociatedObject(tv, kEncore15TVBaseColorKey);
+                                    if (!baseColor) baseColor = tv.textColor ?: [UIColor labelColor];
+                                    [ts addAttribute:NSForegroundColorAttributeName value:baseColor range:r];
+                                } else {
+                                    [ts removeAttribute:nameCopy range:r];
+                                }
+                                [ts endEditing];
+                            } else if (op == 3 && attrsCopy.count > 0) {
+                                [ts beginEditing];
+                                [ts addAttributes:attrsCopy range:r];
+                                [ts endEditing];
+                            }
+                            [lm invalidateDisplayForCharacterRange:r];
+                        }
+                    } @catch (NSException *ex) { (void)ex; }
+                }
+                encore15_display_textview_tree(tv, 0);
             }
-            encore15_display_textview_tree(tv, 0);
-            encore15_notify_tv_height_change(tv, NO);
+        } @finally {
+            inRenderSync = NO;
         }
     };
-    if ([NSThread isMainThread]) apply();
-    else dispatch_async(dispatch_get_main_queue(), apply);
+    if (hasTemp && [NSThread isMainThread]) {
+        apply();
+    } else {
+        // 修改 textStorage 时延后至当前 TextKit 2 回调栈退出后在主队列立刻执行，避免重入编辑事务
+        dispatch_async(dispatch_get_main_queue(), apply);
+    }
 }
 
 static void encore15_nudge_tlm_views(id tlm, const char *tag) {
@@ -672,10 +735,14 @@ static void encore15_tv_setAttributedText(UITextView *self, SEL _cmd, NSAttribut
     inSetAttr = YES;
     @try {
         if (objc_getAssociatedObject(self, kEncore15TLMKey) && self.layoutManager && self.textStorage.length > 0) {
-            @try {
-                [self.layoutManager removeTemporaryAttribute:NSForegroundColorAttributeName
-                                           forCharacterRange:NSMakeRange(0, self.textStorage.length)];
-            } @catch (NSException *ex) { (void)ex; }
+            SEL rmTmpSel = sel_registerName("removeTemporaryAttribute:forCharacterRange:");
+            if ([self.layoutManager respondsToSelector:rmTmpSel]) {
+                @try {
+                    ((void (*)(id, SEL, id, NSRange))objc_msgSend)(
+                        self.layoutManager, rmTmpSel, NSForegroundColorAttributeName, NSMakeRange(0, self.textStorage.length)
+                    );
+                } @catch (NSException *ex) { (void)ex; }
+            }
         }
         encore15_notify_tv_height_change(self, NO);
     } @finally {
