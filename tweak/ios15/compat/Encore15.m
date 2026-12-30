@@ -161,6 +161,9 @@ static BOOL gEncore15InSelfSizingFlush = NO;
 static void (*gEncore15OrigSheetSetDetents)(id, SEL, NSArray *) = NULL;
 static void (*gEncore15OrigSheetSetSelectedDetent)(id, SEL, NSString *) = NULL;
 static void (*gEncore15OrigSheetSetLargestUndimmed)(id, SEL, NSString *) = NULL;
+static void (*gEncore15OrigVoiceCaptionsSetDelegate)(id, SEL, id) = NULL;
+static void (*gEncore15OrigVoiceCaptionsNotify)(id, SEL) = NULL;
+static void (*gEncore15OrigVoiceCaptionsHandleWord)(id, SEL, double, id) = NULL;
 
 static id encore15_sheet_medium_detent(void) {
     static Class cls = Nil;
@@ -951,6 +954,82 @@ static void encore15_cell_layoutSubviews(UICollectionViewCell *self, SEL _cmd) {
     }
 }
 
+static BOOL encore15_obj_responds_safe(id obj, SEL sel) {
+    if (!obj || !sel) return NO;
+    Class cls = object_getClass(obj);
+    return cls ? class_respondsToSelector(cls, sel) : NO;
+}
+
+static void encore15_voice_captions_setDelegate(id self, SEL _cmd, id delegate) {
+    if (!gEncore15OrigVoiceCaptionsSetDelegate) return;
+    SEL reqSel = sel_registerName("voiceCaptionsDataDidChange");
+    if (delegate && !encore15_obj_responds_safe(delegate, reqSel)) {
+        encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[VoiceGuard] reject setDelegate cls=%s",
+            object_getClassName(delegate) ?: "?"]);
+        gEncore15OrigVoiceCaptionsSetDelegate(self, _cmd, nil);
+        return;
+    }
+    gEncore15OrigVoiceCaptionsSetDelegate(self, _cmd, delegate);
+}
+
+static void encore15_voice_captions_notifyDataChange(id self, SEL _cmd) {
+    if (!gEncore15OrigVoiceCaptionsNotify) return;
+    SEL delSel = sel_registerName("delegate");
+    SEL reqSel = sel_registerName("voiceCaptionsDataDidChange");
+    id d = encore15_obj_responds_safe(self, delSel) ? ((id (*)(id, SEL))objc_msgSend)(self, delSel) : nil;
+    if (d && !encore15_obj_responds_safe(d, reqSel)) {
+        encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[VoiceGuard] skip notifyDataChange cls=%s",
+            object_getClassName(d) ?: "?"]);
+        return;
+    }
+    gEncore15OrigVoiceCaptionsNotify(self, _cmd);
+}
+
+static void encore15_voice_captions_handleWord(id self, SEL _cmd, double duration, id startTime) {
+    if (!gEncore15OrigVoiceCaptionsHandleWord) return;
+    SEL delSel = sel_registerName("delegate");
+    SEL reqSel = sel_registerName("voiceCaptionsDataSource:didUpdatePlaybackStatusWithIsPlaying:currentSegmentDuration:");
+    id d = encore15_obj_responds_safe(self, delSel) ? ((id (*)(id, SEL))objc_msgSend)(self, delSel) : nil;
+    if (d && !encore15_obj_responds_safe(d, reqSel)) {
+        encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[VoiceGuard] skip handleWord cls=%s",
+            object_getClassName(d) ?: "?"]);
+        return;
+    }
+    gEncore15OrigVoiceCaptionsHandleWord(self, _cmd, duration, startTime);
+}
+
+static void encore15_install_voice_captions_guard(void) {
+    Class vcCls = objc_getClass("ROBConvModeVoiceCaptionsDataSourceImpl");
+    if (!vcCls) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method mSet = class_getInstanceMethod(vcCls, sel_registerName("setDelegate:"));
+        if (mSet) {
+            IMP orig = method_getImplementation(mSet);
+            if (orig && orig != (IMP)encore15_voice_captions_setDelegate) {
+                gEncore15OrigVoiceCaptionsSetDelegate = (void (*)(id, SEL, id))orig;
+                method_setImplementation(mSet, (IMP)encore15_voice_captions_setDelegate);
+            }
+        }
+        Method mNotify = class_getInstanceMethod(vcCls, sel_registerName("notifyDataChange"));
+        if (mNotify) {
+            IMP orig = method_getImplementation(mNotify);
+            if (orig && orig != (IMP)encore15_voice_captions_notifyDataChange) {
+                gEncore15OrigVoiceCaptionsNotify = (void (*)(id, SEL))orig;
+                method_setImplementation(mNotify, (IMP)encore15_voice_captions_notifyDataChange);
+            }
+        }
+        Method mWord = class_getInstanceMethod(vcCls, sel_registerName("handleDisplayedWordOnMainThreadWithDuration:segmentStartTime:"));
+        if (mWord) {
+            IMP orig = method_getImplementation(mWord);
+            if (orig && orig != (IMP)encore15_voice_captions_handleWord) {
+                gEncore15OrigVoiceCaptionsHandleWord = (void (*)(id, SEL, double, id))orig;
+                method_setImplementation(mWord, (IMP)encore15_voice_captions_handleWord);
+            }
+        }
+    });
+}
+
 static id __attribute__((ns_returns_retained)) encore15_tv_initUsingTextLayoutManager(
     id __attribute__((ns_consumed)) self,
     SEL _cmd,
@@ -1364,6 +1443,7 @@ static void encore15_install_all(void) {
     encore15_add_assoc_int([UICollectionView class], "selfSizingInvalidation", "setSelfSizingInvalidation:", 1);
     encore15_add_assoc_int([UITableView class], "selfSizingInvalidation", "setSelfSizingInvalidation:", 1);
     encore15_add_assoc_int([UIPageControl class], "direction", "setDirection:", 0);
+    encore15_install_voice_captions_guard();
 }
 
 __attribute__((constructor))
