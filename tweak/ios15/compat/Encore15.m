@@ -143,6 +143,7 @@ static const void *kEncore15TVBaseColorKey = &kEncore15TVBaseColorKey;
 static const void *kEncore15CVPendingIPsKey = &kEncore15CVPendingIPsKey;
 static const void *kEncore15CVScheduledKey = &kEncore15CVScheduledKey;
 static const void *kEncore15CellLastFitKey = &kEncore15CellLastFitKey;
+static const void *kEncore15CVDiagPendingKey = &kEncore15CVDiagPendingKey;
 static os_unfair_lock gEncore15TextLock = OS_UNFAIR_LOCK_INIT;
 typedef id __attribute__((ns_returns_retained)) (*encore15_tv_init_fn)(id __attribute__((ns_consumed)), SEL, CGRect, NSTextContainer *);
 static encore15_tv_init_fn gEncore15OrigTVInit = NULL;
@@ -901,11 +902,196 @@ static void encore15_cell_invalidateIntrinsicContentSize(UICollectionViewCell *s
     }
 }
 
+static BOOL encore15_card_diag_enabled(void) {
+    static double lastCheck = 0;
+    static BOOL cached = NO;
+    double now = CFAbsoluteTimeGetCurrent();
+    if (now - lastCheck < 1.0) return cached;
+    lastCheck = now;
+    NSString *sandboxFlag = [NSTemporaryDirectory() stringByAppendingPathComponent:@"encore-log-card"];
+    cached = (access(sandboxFlag.fileSystemRepresentation, F_OK) == 0 ||
+              access("/tmp/encore-log-card", F_OK) == 0);
+    return cached;
+}
+
+static NSString *encore15_preview_str(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || s.length == 0) return @"";
+    NSUInteger n = MIN(s.length, (NSUInteger)28);
+    NSString *sub = [s substringToIndex:n];
+    sub = [sub stringByReplacingOccurrencesOfString:@"\n" withString:@"\\n"];
+    sub = [sub stringByReplacingOccurrencesOfString:@"\r" withString:@""];
+    return sub;
+}
+
+static void encore15_dump_layer_tree(CALayer *layer, int depth, int *budget, NSMutableString *out) {
+    if (!layer || depth > 5 || *budget <= 0) return;
+    (*budget)--;
+    NSMutableString *indent = [NSMutableString string];
+    for (int i = 0; i < depth; i++) [indent appendString:@"  "];
+    CGRect f = layer.frame;
+    CGRect b = layer.bounds;
+    CGFloat bgA = layer.backgroundColor ? CGColorGetAlpha(layer.backgroundColor) : 0;
+    const char *mcls = layer.mask ? object_getClassName(layer.mask) : "";
+    const char *dcls = layer.delegate ? object_getClassName(layer.delegate) : "";
+    [out appendFormat:@"%@L[%s] f=(%.1f,%.1f,%.1f,%.1f) b=(%.1f,%.1f) mclip=%d hid=%d a=%.2f hasC=%d bgA=%.2f%s%s%s%s\n",
+        indent, object_getClassName(layer),
+        f.origin.x, f.origin.y, f.size.width, f.size.height,
+        b.size.width, b.size.height,
+        layer.masksToBounds ? 1 : 0, layer.hidden ? 1 : 0, layer.opacity,
+        layer.contents ? 1 : 0, bgA,
+        mcls[0] ? " mask=" : "", mcls,
+        dcls[0] ? " del=" : "", dcls];
+    for (CALayer *sub in layer.sublayers) {
+        if (*budget <= 0) break;
+        if ([sub.delegate isKindOfClass:[UIView class]]) continue;
+        encore15_dump_layer_tree(sub, depth + 1, budget, out);
+    }
+}
+
+static void encore15_dump_view_tree(UIView *view, int depth, int *budget, NSMutableString *out) {
+    if (!view || depth > 14 || *budget <= 0) return;
+    (*budget)--;
+    NSMutableString *indent = [NSMutableString string];
+    for (int i = 0; i < depth; i++) [indent appendString:@"  "];
+    const char *cname = object_getClassName(view);
+    CGRect f = view.frame;
+    CGRect b = view.bounds;
+    CALayer *ly = view.layer;
+    const char *mcls = (ly && ly.mask) ? object_getClassName(ly.mask) : "";
+    NSMutableString *extra = [NSMutableString string];
+    @try {
+        if (view.backgroundColor) {
+            CGFloat r = 0, g = 0, bl = 0, a = 0;
+            if ([view.backgroundColor getRed:&r green:&g blue:&bl alpha:&a]) {
+                if (a > 0.01) [extra appendFormat:@" bg=(%.2f,%.2f,%.2f,%.2f)", r, g, bl, a];
+            } else if ([view.backgroundColor getWhite:&r alpha:&a]) {
+                if (a > 0.01) [extra appendFormat:@" bgW=(%.2f,%.2f)", r, a];
+            }
+        }
+        if (mcls[0]) {
+            CGRect mf = ly.mask.frame;
+            [extra appendFormat:@" mask=%s(%.1f,%.1f,%.1f,%.1f)", mcls, mf.origin.x, mf.origin.y, mf.size.width, mf.size.height];
+        }
+        if ([view isKindOfClass:[UITextView class]]) {
+            UITextView *tv = (UITextView *)view;
+            CGSize fit = (b.size.width > 10.0) ? [tv sizeThatFits:CGSizeMake(b.size.width, 10000.0)] : CGSizeZero;
+            CGSize tcSz = tv.textContainer ? tv.textContainer.size : CGSizeZero;
+            BOOL isTK2 = (objc_getAssociatedObject(tv, kEncore15TLMKey) != nil);
+            [extra appendFormat:@" TV[scroll=%d len=%lu csz=(%.1f,%.1f) tc=(%.1f,%.1f) fitH=%.1f wT=%d hT=%d maxL=%lu tk2=%d txt=\"%@\"]",
+                tv.scrollEnabled ? 1 : 0, (unsigned long)tv.textStorage.length,
+                tv.contentSize.width, tv.contentSize.height,
+                tcSz.width, tcSz.height, fit.height,
+                tv.textContainer.widthTracksTextView ? 1 : 0,
+                tv.textContainer.heightTracksTextView ? 1 : 0,
+                (unsigned long)tv.textContainer.maximumNumberOfLines,
+                isTK2 ? 1 : 0,
+                encore15_preview_str(tv.textStorage.string ?: tv.text)];
+        } else if ([view isKindOfClass:[UILabel class]]) {
+            UILabel *lb = (UILabel *)view;
+            CGSize fit = (b.size.width > 10.0) ? [lb sizeThatFits:CGSizeMake(b.size.width, 10000.0)] : CGSizeZero;
+            [extra appendFormat:@" LB[lines=%ld fitH=%.1f txt=\"%@\"]",
+                (long)lb.numberOfLines, fit.height, encore15_preview_str(lb.text)];
+        } else if ([view isKindOfClass:[UIScrollView class]]) {
+            UIScrollView *sv = (UIScrollView *)view;
+            [extra appendFormat:@" SV[scroll=%d csz=(%.1f,%.1f) off=(%.1f,%.1f)]",
+                sv.scrollEnabled ? 1 : 0, sv.contentSize.width, sv.contentSize.height,
+                sv.contentOffset.x, sv.contentOffset.y];
+        } else {
+            Class wkCls = objc_getClass("WKWebView");
+            if (wkCls && [view isKindOfClass:wkCls]) {
+                UIScrollView *wsv = ((id (*)(id, SEL))objc_msgSend)(view, sel_registerName("scrollView"));
+                [extra appendFormat:@" WK[csz=(%.1f,%.1f)]",
+                    wsv ? wsv.contentSize.width : 0, wsv ? wsv.contentSize.height : 0];
+            }
+        }
+        if (cname && strstr(cname, "HostingView")) {
+            CGFloat hvFit = (b.size.width > 10.0) ? encore15_hosting_fit_height(view, b.size.width) : 0;
+            const char *nr = view.nextResponder ? object_getClassName(view.nextResponder) : "nil";
+            [extra appendFormat:@" HV[fitH=%.1f next=%s]", hvFit, nr];
+        }
+    } @catch (NSException *ex) { (void)ex; }
+    [out appendFormat:@"%@%s f=(%.1f,%.1f,%.1f,%.1f) b=(%.1f,%.1f) clip=%d lclip=%d hid=%d a=%.2f%@\n",
+        indent, cname ? cname : "?",
+        f.origin.x, f.origin.y, f.size.width, f.size.height,
+        b.size.width, b.size.height,
+        view.clipsToBounds ? 1 : 0, (ly && ly.masksToBounds) ? 1 : 0,
+        view.hidden ? 1 : 0, view.alpha, extra];
+    if (cname && strstr(cname, "HostingView") && ly && ly.sublayers.count > 0) {
+        int lBudget = 45;
+        for (CALayer *subL in ly.sublayers) {
+            if (lBudget <= 0) break;
+            if ([subL.delegate isKindOfClass:[UIView class]]) continue;
+            encore15_dump_layer_tree(subL, depth + 1, &lBudget, out);
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        if (*budget <= 0) break;
+        encore15_dump_view_tree(sub, depth + 1, budget, out);
+    }
+}
+
+static void encore15_schedule_card_diag(UICollectionViewCell *cell) {
+    if (!cell || !encore15_card_diag_enabled()) return;
+    if (cell.bounds.size.height < 120.0) return;
+    UICollectionView *cv = nil;
+    UIView *cur = cell.superview;
+    for (int depth = 0; cur && depth < 6; depth++, cur = cur.superview) {
+        if ([cur isKindOfClass:[UICollectionView class]]) {
+            cv = (UICollectionView *)cur;
+            break;
+        }
+    }
+    if (!cv) return;
+    static int sSnapCount = 0;
+    static double sLastSnap = 0;
+    double now = CFAbsoluteTimeGetCurrent();
+    if (sSnapCount >= 25 || (now - sLastSnap < 1.8)) return;
+    NSNumber *pending = objc_getAssociatedObject(cv, kEncore15CVDiagPendingKey);
+    if (pending.boolValue) return;
+    objc_setAssociatedObject(cv, kEncore15CVDiagPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UICollectionView *weakCV = cv;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UICollectionView *strongCV = weakCV;
+        if (!strongCV) return;
+        objc_setAssociatedObject(strongCV, kEncore15CVDiagPendingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!strongCV.window || !encore15_card_diag_enabled()) return;
+        sSnapCount++;
+        sLastSnap = CFAbsoluteTimeGetCurrent();
+        NSArray<UICollectionViewCell *> *cells = [strongCV.visibleCells sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+            if (a.frame.origin.y < b.frame.origin.y) return NSOrderedAscending;
+            if (a.frame.origin.y > b.frame.origin.y) return NSOrderedDescending;
+            return NSOrderedSame;
+        }];
+        NSMutableString *out = [NSMutableString stringWithFormat:@"\n=== SNAP #%d CV=%s f=(%.1f,%.1f,%.1f,%.1f) visible=%lu ===\n",
+            sSnapCount, object_getClassName(strongCV),
+            strongCV.frame.origin.x, strongCV.frame.origin.y, strongCV.frame.size.width, strongCV.frame.size.height,
+            (unsigned long)cells.count];
+        for (UICollectionViewCell *c in cells) {
+            if (c.bounds.size.height < 80.0) continue;
+            NSIndexPath *ip = [strongCV indexPathForCell:c];
+            [out appendFormat:@"--- CELL ip=(%ld,%ld) %s f=(%.1f,%.1f,%.1f,%.1f) ---\n",
+                ip ? (long)ip.section : -1L, ip ? (long)ip.item : -1L,
+                object_getClassName(c),
+                c.frame.origin.x, c.frame.origin.y, c.frame.size.width, c.frame.size.height];
+            int budget = 160;
+            encore15_dump_view_tree(c, 0, &budget, out);
+        }
+        NSString *logPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"encore_card_tree.log"];
+        FILE *fp = fopen(logPath.fileSystemRepresentation, "a");
+        if (fp) {
+            const char *utf8 = out.UTF8String;
+            if (utf8) fwrite(utf8, 1, strlen(utf8), fp);
+            fclose(fp);
+        }
+    });
+}
+
 static void encore15_cell_layoutSubviews(UICollectionViewCell *self, SEL _cmd) {
     if (gEncore15OrigCellLayoutSubviews) {
         gEncore15OrigCellLayoutSubviews(self, _cmd);
     }
     if (gEncore15InSelfSizingFlush || ![NSThread isMainThread] || !self.window) return;
+    encore15_schedule_card_diag(self);
     UIView *hv = encore15_find_hosting_view(self.contentView, 0);
     if (!hv || hv.bounds.size.width <= 10.0) return;
     CGFloat fitH = encore15_hosting_fit_height(hv, hv.bounds.size.width);
