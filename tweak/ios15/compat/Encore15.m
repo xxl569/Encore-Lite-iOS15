@@ -4,6 +4,7 @@
 #import <UIKit/UIKit.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <os/lock.h>
 #include <pthread/qos.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -106,6 +107,216 @@ static void encore15_add_assoc_bool(Class cls, const char *getterName, const cha
     encore15_add_instance(cls, sSel, ^(id self, BOOL val) {
         objc_setAssociatedObject(self, key, @(val), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }, "v@:B");
+}
+
+static void encore15_add_assoc_double(Class cls, const char *getterName, const char *setterName, double defaultVal) {
+    if (!cls) return;
+    SEL gSel = sel_registerName(getterName);
+    SEL sSel = sel_registerName(setterName);
+    const void *key = (const void *)gSel;
+    encore15_add_instance(cls, gSel, ^double(id self) {
+        NSNumber *n = objc_getAssociatedObject(self, key);
+        return n ? n.doubleValue : defaultVal;
+    }, "d@:");
+    encore15_add_instance(cls, sSel, ^(id self, double val) {
+        objc_setAssociatedObject(self, key, @(val), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }, "v@:d");
+}
+
+// iOS 15 UITextView TextKit 2 -> TextKit 1 安全桥接：
+// iOS 15 的 _UITextLayoutController 仅支持 TextKit 1（要求 textContainer.layoutManager 非空）。
+// 当高版本 App 传入绑定 NSTextLayoutManager 的 TextKit 2 NSTextContainer 时，
+// 保留原 NSTextLayoutManager/NSTextContentStorage 供 App 自身布局逻辑与 textLayoutManager 访问，
+// 同时为 UITextView 挂载共享同一 NSTextStorage 的 TextKit 1 管线，防止 -[UITextView _setupDefaultStyleEffectConfiguration] 抛异常闪退并保持富文本实时同步显示。
+static const void *kEncore15TLMKey = &kEncore15TLMKey;
+static const void *kEncore15TCSKey = &kEncore15TCSKey;
+static const void *kEncore15TCSTextViewsKey = &kEncore15TCSTextViewsKey;
+static os_unfair_lock gEncore15TextLock = OS_UNFAIR_LOCK_INIT;
+typedef id __attribute__((ns_returns_retained)) (*encore15_tv_init_fn)(id __attribute__((ns_consumed)), SEL, CGRect, NSTextContainer *);
+static encore15_tv_init_fn gEncore15OrigTVInit = NULL;
+static void (*gEncore15OrigTCSSetAttr)(id, SEL, NSAttributedString *) = NULL;
+
+static void encore15_register_tv_for_tcs(id tcs, UITextView *tv) {
+    if (!tcs || !tv) return;
+    os_unfair_lock_lock(&gEncore15TextLock);
+    NSHashTable *table = objc_getAssociatedObject(tcs, kEncore15TCSTextViewsKey);
+    if (!table) {
+        table = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(tcs, kEncore15TCSTextViewsKey, table, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [table addObject:tv];
+    os_unfair_lock_unlock(&gEncore15TextLock);
+}
+
+static NSArray<UITextView *> *encore15_copy_tvs_for_tcs(id tcs) {
+    if (!tcs) return nil;
+    os_unfair_lock_lock(&gEncore15TextLock);
+    NSHashTable *table = objc_getAssociatedObject(tcs, kEncore15TCSTextViewsKey);
+    NSArray<UITextView *> *snapshot = table ? table.allObjects : nil;
+    os_unfair_lock_unlock(&gEncore15TextLock);
+    return snapshot;
+}
+
+static id encore15_ensure_lazy_tk2(UITextView *tv, BOOL wantTCS) {
+    id tlm = objc_getAssociatedObject(tv, kEncore15TLMKey);
+    id tcs = objc_getAssociatedObject(tv, kEncore15TCSKey);
+    if (!tlm) {
+        Class tlmCls = objc_getClass("NSTextLayoutManager");
+        Class tcsCls = objc_getClass("NSTextContentStorage");
+        if (tlmCls && tcsCls) {
+            tlm = [[tlmCls alloc] init];
+            tcs = [[tcsCls alloc] init];
+            SEL setTsSel = sel_registerName("setTextStorage:");
+            if (tv.textStorage && [tcs respondsToSelector:setTsSel]) {
+                @try {
+                    ((void (*)(id, SEL, id))objc_msgSend)(tcs, setTsSel, tv.textStorage);
+                } @catch (NSException *ex) { (void)ex; }
+            }
+            SEL addTlmSel = sel_registerName("addTextLayoutManager:");
+            if ([tcs respondsToSelector:addTlmSel]) {
+                @try {
+                    ((void (*)(id, SEL, id))objc_msgSend)(tcs, addTlmSel, tlm);
+                } @catch (NSException *ex) { (void)ex; }
+            }
+            SEL setTcSel = sel_registerName("setTextContainer:");
+            if ([tlm respondsToSelector:setTcSel]) {
+                NSTextContainer *shadowTC = [[NSTextContainer alloc] initWithSize:tv.textContainer.size];
+                @try {
+                    ((void (*)(id, SEL, id))objc_msgSend)(tlm, setTcSel, shadowTC);
+                } @catch (NSException *ex) { (void)ex; }
+            }
+            objc_setAssociatedObject(tv, kEncore15TLMKey, tlm, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(tv, kEncore15TCSKey, tcs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            encore15_register_tv_for_tcs(tcs, tv);
+        }
+    }
+    return wantTCS ? tcs : tlm;
+}
+
+static id __attribute__((ns_returns_retained)) encore15_tv_initWithFrame_textContainer(
+    id __attribute__((ns_consumed)) self,
+    SEL _cmd,
+    CGRect frame,
+    NSTextContainer *textContainer
+) {
+    id savedTLM = nil;
+    id savedTCS = nil;
+    NSTextContainer *effectiveContainer = textContainer;
+    if (textContainer && textContainer.layoutManager == nil) {
+        SEL tlmSel = sel_registerName("textLayoutManager");
+        if ([textContainer respondsToSelector:tlmSel]) {
+            id tlm = ((id (*)(id, SEL))objc_msgSend)(textContainer, tlmSel);
+            if (tlm) {
+                savedTLM = tlm;
+                SEL tcmSel = sel_registerName("textContentManager");
+                id tcm = [tlm respondsToSelector:tcmSel] ? ((id (*)(id, SEL))objc_msgSend)(tlm, tcmSel) : nil;
+                Class tcsCls = objc_getClass("NSTextContentStorage");
+                if (tcm && tcsCls && [tcm isKindOfClass:tcsCls]) {
+                    savedTCS = tcm;
+                }
+                NSTextStorage *ts = nil;
+                if (savedTCS) {
+                    SEL tsSel = sel_registerName("textStorage");
+                    if ([savedTCS respondsToSelector:tsSel]) {
+                        ts = ((id (*)(id, SEL))objc_msgSend)(savedTCS, tsSel);
+                    }
+                    if (!ts) {
+                        NSAttributedString *existing = nil;
+                        SEL attrSel = sel_registerName("attributedString");
+                        if ([savedTCS respondsToSelector:attrSel]) {
+                            existing = ((id (*)(id, SEL))objc_msgSend)(savedTCS, attrSel);
+                        }
+                        ts = existing ? [[NSTextStorage alloc] initWithAttributedString:existing] : [[NSTextStorage alloc] init];
+                        SEL setTsSel = sel_registerName("setTextStorage:");
+                        if ([savedTCS respondsToSelector:setTsSel]) {
+                            @try {
+                                ((void (*)(id, SEL, id))objc_msgSend)(savedTCS, setTsSel, ts);
+                            } @catch (NSException *ex) { (void)ex; }
+                        }
+                    }
+                }
+                if (!ts) {
+                    ts = [[NSTextStorage alloc] init];
+                }
+                NSLayoutManager *lm = [[NSLayoutManager alloc] init];
+                NSTextContainer *tk1 = [[NSTextContainer alloc] initWithSize:textContainer.size];
+                tk1.lineFragmentPadding = textContainer.lineFragmentPadding;
+                tk1.maximumNumberOfLines = textContainer.maximumNumberOfLines;
+                tk1.lineBreakMode = textContainer.lineBreakMode;
+                tk1.widthTracksTextView = textContainer.widthTracksTextView;
+                tk1.heightTracksTextView = textContainer.heightTracksTextView;
+                if (textContainer.exclusionPaths) {
+                    tk1.exclusionPaths = textContainer.exclusionPaths;
+                }
+                [lm addTextContainer:tk1];
+                [ts addLayoutManager:lm];
+                effectiveContainer = tk1;
+            }
+        }
+    }
+    UITextView *res = gEncore15OrigTVInit(self, _cmd, frame, effectiveContainer);
+    if (res && (savedTLM || savedTCS)) {
+        if (savedTLM) objc_setAssociatedObject(res, kEncore15TLMKey, savedTLM, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (savedTCS) {
+            objc_setAssociatedObject(res, kEncore15TCSKey, savedTCS, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            encore15_register_tv_for_tcs(savedTCS, res);
+        }
+    }
+    return res;
+}
+
+static void encore15_tcs_setAttributedString(id self, SEL _cmd, NSAttributedString *attr) {
+    if (gEncore15OrigTCSSetAttr) {
+        gEncore15OrigTCSSetAttr(self, _cmd, attr);
+    }
+    NSArray<UITextView *> *views = encore15_copy_tvs_for_tcs(self);
+    if (views.count == 0) return;
+    SEL tsSel = sel_registerName("textStorage");
+    id currentTS = [self respondsToSelector:tsSel] ? ((id (*)(id, SEL))objc_msgSend)(self, tsSel) : nil;
+    NSAttributedString *snapshot = attr ? [attr copy] : [[NSAttributedString alloc] init];
+    for (UITextView *tv in views) {
+        if (tv.textStorage == currentTS) continue;
+        void (^syncBlock)(void) = ^{
+            if (tv.textStorage != currentTS) {
+                [tv.textStorage setAttributedString:snapshot];
+            }
+        };
+        if ([NSThread isMainThread]) syncBlock();
+        else dispatch_async(dispatch_get_main_queue(), syncBlock);
+    }
+}
+
+static id __attribute__((ns_returns_retained)) encore15_tv_initUsingTextLayoutManager(
+    id __attribute__((ns_consumed)) self,
+    SEL _cmd,
+    BOOL usingTextLayoutManager
+) {
+    (void)_cmd;
+    (void)usingTextLayoutManager;
+    return [(UITextView *)self initWithFrame:CGRectZero textContainer:nil];
+}
+
+static void encore15_install_textkit2_bridge(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method initM = class_getInstanceMethod([UITextView class], @selector(initWithFrame:textContainer:));
+        if (initM) {
+            gEncore15OrigTVInit = (encore15_tv_init_fn)method_getImplementation(initM);
+            method_setImplementation(initM, (IMP)encore15_tv_initWithFrame_textContainer);
+        }
+        SEL initUsingSel = sel_registerName("initUsingTextLayoutManager:");
+        if (!class_getInstanceMethod([UITextView class], initUsingSel)) {
+            class_addMethod([UITextView class], initUsingSel, (IMP)encore15_tv_initUsingTextLayoutManager, "@@:B");
+        }
+        Class tcsCls = objc_getClass("NSTextContentStorage");
+        if (tcsCls) {
+            Method setAttrM = class_getInstanceMethod(tcsCls, sel_registerName("setAttributedString:"));
+            if (setAttrM) {
+                gEncore15OrigTCSSetAttr = (void (*)(id, SEL, NSAttributedString *))method_getImplementation(setAttrM);
+                method_setImplementation(setAttrM, (IMP)encore15_tcs_setAttributedString);
+            }
+        }
+    });
 }
 
 // iOS 16+: UIWindowSceneGeometry 轻量代理，供 -[UIWindowScene effectiveGeometry] 返回非空几何信息。
@@ -273,8 +484,45 @@ static void encore15_install_all(void) {
         "@@:B"
     );
 
-    // iOS 16+: -[UITextView isFindInteractionEnabled] / setFindInteractionEnabled:
+    // iOS 16+: UITextView TextKit 2 桥接、构造器与现代输入属性（含 UITextField / UIKeyboardLayoutGuide）
+    encore15_install_textkit2_bridge();
+    encore15_add_class(
+        [UITextView class],
+        sel_registerName("textViewUsingTextLayoutManager:"),
+        ^id(id self, BOOL usingTextLayoutManager) {
+            (void)usingTextLayoutManager;
+            return [[(Class)self alloc] initWithFrame:CGRectZero textContainer:nil];
+        },
+        "@@:B"
+    );
+    encore15_add_instance(
+        [UITextView class],
+        sel_registerName("textLayoutManager"),
+        ^id(UITextView *self) {
+            return encore15_ensure_lazy_tk2(self, NO);
+        },
+        "@@:"
+    );
+    encore15_add_instance(
+        [UITextView class],
+        sel_registerName("textContentStorage"),
+        ^id(UITextView *self) {
+            return encore15_ensure_lazy_tk2(self, YES);
+        },
+        "@@:"
+    );
+    encore15_add_instance([UITextView class], sel_registerName("findInteraction"), ^id(id self) { (void)self; return nil; }, "@@:");
     encore15_add_assoc_bool([UITextView class], "isFindInteractionEnabled", "setFindInteractionEnabled:", NO);
+    encore15_add_assoc_int([UITextView class], "inlinePredictionType", "setInlinePredictionType:", 0);
+    encore15_add_assoc_int([UITextView class], "mathExpressionCompletionType", "setMathExpressionCompletionType:", 0);
+    encore15_add_assoc_bool([UITextView class], "supportsAdaptiveImageGlyph", "setSupportsAdaptiveImageGlyph:", NO);
+    encore15_add_assoc_int([UITextField class], "inlinePredictionType", "setInlinePredictionType:", 0);
+    encore15_add_assoc_int([UITextField class], "mathExpressionCompletionType", "setMathExpressionCompletionType:", 0);
+    encore15_add_assoc_bool([UITextField class], "supportsAdaptiveImageGlyph", "setSupportsAdaptiveImageGlyph:", NO);
+
+    Class kbGuideCls = objc_getClass("UIKeyboardLayoutGuide");
+    encore15_add_assoc_bool(kbGuideCls, "usesBottomSafeArea", "setUsesBottomSafeArea:", YES);
+    encore15_add_assoc_double(kbGuideCls, "keyboardDismissPadding", "setKeyboardDismissPadding:", 0.0);
 
     // iOS 16+: -[WKWebView isFindInteractionEnabled] / setFindInteractionEnabled: & isInspectable (16.4)
     Class wkCls = objc_getClass("WKWebView");
