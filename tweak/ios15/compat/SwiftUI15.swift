@@ -482,6 +482,15 @@ public struct _BackgroundPreferenceModifier<Key: PreferenceKey, Value: View>: Vi
     }
 }
 
+private struct _EncoreGeomPrefKey<V: Equatable>: PreferenceKey {
+    static var defaultValue: V? { nil }
+    static func reduce(value: inout V?, nextValue: () -> V?) {
+        if let next = nextValue() {
+            value = next
+        }
+    }
+}
+
 @frozen
 public struct _GeometryActionModifier<Value: Equatable>: ViewModifier {
     public var value: (GeometryProxy) -> Value
@@ -494,6 +503,16 @@ public struct _GeometryActionModifier<Value: Equatable>: ViewModifier {
 
     public func body(content: Content) -> some View {
         content
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(key: _EncoreGeomPrefKey<Value>.self, value: value(proxy))
+                }
+            )
+            .onPreferenceChange(_EncoreGeomPrefKey<Value>.self) { newValue in
+                if let newValue {
+                    action(newValue)
+                }
+            }
     }
 }
 

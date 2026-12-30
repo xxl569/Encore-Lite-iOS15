@@ -19,12 +19,46 @@ public struct ViewSpacing: Sendable {
     public func distance(to next: EncoreLayout15::ViewSpacing, along axis: Axis) -> CGFloat { 0 }
 }
 
+internal final class _EncoreLayoutPlacementBox {
+    var origins: [Int: CGPoint] = [:]
+    var sizes: [Int: CGSize] = [:]
+}
+
 public struct LayoutSubview: Equatable {
+    internal var _index: Int = 0
+    internal var _measuredSize: CGSize = .zero
+    internal weak var _box: _EncoreLayoutPlacementBox?
     private var _dims: ViewDimensions?
     public var priority: Double { 0 }
 
+    internal init(index: Int, measuredSize: CGSize, box: _EncoreLayoutPlacementBox?) {
+        self._index = index
+        self._measuredSize = measuredSize
+        self._box = box
+    }
+
     public func sizeThatFits(_ proposal: SwiftUI.ProposedViewSize) -> CGSize {
-        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+        let w: CGFloat
+        if let pw = proposal.width {
+            if pw.isFinite {
+                w = _measuredSize.width > 0 ? Swift.min(_measuredSize.width, pw) : pw
+            } else {
+                w = _measuredSize.width
+            }
+        } else {
+            w = _measuredSize.width
+        }
+        let h: CGFloat
+        if let ph = proposal.height {
+            if ph.isFinite {
+                h = _measuredSize.height > 0 ? Swift.min(_measuredSize.height, ph) : ph
+            } else {
+                h = _measuredSize.height
+            }
+        } else {
+            h = _measuredSize.height
+        }
+        return CGSize(width: Swift.max(0, w), height: Swift.max(0, h))
     }
 
     public func dimensions(in proposal: SwiftUI.ProposedViewSize) -> ViewDimensions {
@@ -32,18 +66,32 @@ public struct LayoutSubview: Equatable {
         fatalError("LayoutSubview.dimensions unavailable on iOS 15")
     }
 
-    public func place(at position: CGPoint, anchor: UnitPoint = .topLeading, proposal: SwiftUI.ProposedViewSize) {}
+    public func place(at position: CGPoint, anchor: UnitPoint = .topLeading, proposal: SwiftUI.ProposedViewSize) {
+        let sz = sizeThatFits(proposal)
+        let ox = position.x - anchor.x * sz.width
+        let oy = position.y - anchor.y * sz.height
+        if ox.isFinite && oy.isFinite {
+            _box?.origins[_index] = CGPoint(x: ox, y: oy)
+            _box?.sizes[_index] = sz
+        }
+    }
 
     public subscript<K: EncoreLayout15::LayoutValueKey>(key: K.Type) -> K.Value {
         K.defaultValue
     }
 
-    public static func == (lhs: EncoreLayout15::LayoutSubview, rhs: EncoreLayout15::LayoutSubview) -> Bool { true }
+    public static func == (lhs: EncoreLayout15::LayoutSubview, rhs: EncoreLayout15::LayoutSubview) -> Bool {
+        lhs._index == rhs._index && lhs._measuredSize == rhs._measuredSize
+    }
 }
 
 public struct LayoutSubviews: RandomAccessCollection, Equatable {
     public var layoutDirection: LayoutDirection = .leftToRight
-    private var items: [EncoreLayout15::LayoutSubview] = []
+    internal var items: [EncoreLayout15::LayoutSubview] = []
+    internal init(items: [EncoreLayout15::LayoutSubview] = [], layoutDirection: LayoutDirection = .leftToRight) {
+        self.items = items
+        self.layoutDirection = layoutDirection
+    }
     public var startIndex: Int { 0 }
     public var endIndex: Int { items.count }
     public subscript(index: Int) -> EncoreLayout15::LayoutSubview { items[index] }
@@ -179,6 +227,95 @@ public struct AnyLayout: EncoreLayout15::Layout {
     public func placeSubviews(in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) {}
 }
 
+private struct _EncoreChildSizeKey: PreferenceKey {
+    static var defaultValue: [Int: CGSize] { [:] }
+    static func reduce(value: inout [Int: CGSize], nextValue: () -> [Int: CGSize]) {
+        for (k, v) in nextValue() {
+            value[k] = v
+        }
+    }
+}
+
+private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
+    let layout: L
+    let children: _VariadicView.Children
+    @Environment(\.layoutDirection) private var layoutDirection
+    @State private var childSizes: [Int: CGSize] = [:]
+
+    private func computeLayout() -> (CGSize?, [Int: CGPoint], [Int: CGSize]) {
+        let count = children.count
+        guard count > 0 else { return (nil, [:], [:]) }
+        let hasMeasured = childSizes.values.contains { $0.width > 0 || $0.height > 0 }
+        guard hasMeasured else { return (nil, [:], [:]) }
+
+        let box = _EncoreLayoutPlacementBox()
+        var subs: [EncoreLayout15::LayoutSubview] = []
+        subs.reserveCapacity(count)
+        var maxW: CGFloat = 0
+        for idx in 0..<count {
+            let sz = childSizes[idx] ?? .zero
+            if sz.width > maxW { maxW = sz.width }
+            subs.append(EncoreLayout15::LayoutSubview(index: idx, measuredSize: sz, box: box))
+        }
+        let subviews = EncoreLayout15::LayoutSubviews(items: subs, layoutDirection: layoutDirection)
+        var cache = layout.makeCache(subviews: subviews)
+        let proposal = SwiftUI.ProposedViewSize(width: maxW > 0 ? maxW : nil, height: nil)
+        let fit = layout.sizeThatFits(proposal: proposal, subviews: subviews, cache: &cache)
+        let validW = fit.width.isFinite && fit.width > 0 ? fit.width : nil
+        let validH = fit.height.isFinite && fit.height > 0 ? fit.height : nil
+        let bounds = CGRect(
+            x: 0,
+            y: 0,
+            width: validW ?? (maxW > 0 ? maxW : 320),
+            height: validH ?? 100
+        )
+        layout.placeSubviews(
+            in: bounds,
+            proposal: SwiftUI.ProposedViewSize(width: bounds.width, height: bounds.height),
+            subviews: subviews,
+            cache: &cache
+        )
+        let containerSize: CGSize? = (validW != nil || validH != nil) ? CGSize(width: validW ?? 0, height: validH ?? 0) : nil
+        return (containerSize, box.origins, box.sizes)
+    }
+
+    var body: some View {
+        let (containerSize, origins, placedSizes) = computeLayout()
+        let indexed = Array(children.enumerated())
+        ZStack(alignment: .topLeading) {
+            ForEach(indexed, id: \.element.id) { idx, child in
+                let origin = origins[idx] ?? .zero
+                let pSize = placedSizes[idx]
+                child
+                    .background(
+                        GeometryReader { g in
+                            Color.clear.preference(key: _EncoreChildSizeKey.self, value: [idx: g.size])
+                        }
+                    )
+                    .frame(
+                        width: (pSize != nil && pSize!.width > 0 && pSize!.width.isFinite) ? pSize!.width : nil,
+                        height: (pSize != nil && pSize!.height > 0 && pSize!.height.isFinite) ? pSize!.height : nil,
+                        alignment: .topLeading
+                    )
+                    .offset(
+                        x: origin.x.isFinite ? origin.x : 0,
+                        y: origin.y.isFinite ? origin.y : 0
+                    )
+            }
+        }
+        .frame(
+            width: (containerSize != nil && containerSize!.width > 0) ? containerSize!.width : nil,
+            height: (containerSize != nil && containerSize!.height > 0) ? containerSize!.height : nil,
+            alignment: .topLeading
+        )
+        .onPreferenceChange(_EncoreChildSizeKey.self) { measured in
+            if measured != childSizes {
+                childSizes = measured
+            }
+        }
+    }
+}
+
 @frozen
 public struct _LayoutRoot<L: EncoreLayout15::Layout>: _VariadicView_UnaryViewRoot {
     public var layout: L
@@ -195,10 +332,8 @@ public struct _LayoutRoot<L: EncoreLayout15::Layout>: _VariadicView_UnaryViewRoo
             VStack(alignment: v.alignment, spacing: v.spacing) { ForEach(children) { $0 } }
         } else if let any = layout as? EncoreLayout15::AnyLayout {
             any.storage.renderFn(children)
-        } else if L.layoutProperties.stackOrientation == .horizontal {
-            HStack { ForEach(children) { $0 } }
         } else {
-            VStack { ForEach(children) { $0 } }
+            _EncoreCustomLayoutHost(layout: layout, children: children)
         }
     }
 }

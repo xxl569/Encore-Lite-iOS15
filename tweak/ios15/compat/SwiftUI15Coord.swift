@@ -112,10 +112,27 @@ extension View {
 
 // MARK: - UIHostingConfiguration / UIHostingController.sizingOptions / ImageRenderer
 
+private let _encoreSizingOptionsKey = UnsafeRawPointer(bitPattern: 0x454E4331)!
+
 extension UIHostingController {
     public var sizingOptions: SwiftUI.UIHostingControllerSizingOptions {
-        get { [] }
-        set {}
+        get {
+            let raw = (objc_getAssociatedObject(self, _encoreSizingOptionsKey) as? Int) ?? 0
+            return SwiftUI.UIHostingControllerSizingOptions(rawValue: raw)
+        }
+        set {
+            objc_setAssociatedObject(self, _encoreSizingOptionsKey, newValue.rawValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            if let v = self.viewIfLoaded {
+                v.invalidateIntrinsicContentSize()
+                v.setNeedsLayout()
+            }
+            if newValue.contains(.preferredContentSize) {
+                let fit = self.sizeThatFits(in: UIScreen.main.bounds.size)
+                if fit.width.isFinite && fit.height.isFinite && (fit.width > 0 || fit.height > 0) {
+                    self.preferredContentSize = fit
+                }
+            }
+        }
     }
 }
 
