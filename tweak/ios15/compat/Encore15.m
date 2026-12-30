@@ -153,6 +153,8 @@ static void (*gEncore15OrigTLMRemoveRenderAttr)(id, SEL, id, id) = NULL;
 static void (*gEncore15OrigTLMSetRenderAttrs)(id, SEL, id, id) = NULL;
 static void (*gEncore15OrigTLMInvalidateRange)(id, SEL, id) = NULL;
 static void (*gEncore15OrigCVReconfigure)(id, SEL, NSArray<NSIndexPath *> *) = NULL;
+static void (*gEncore15OrigCellInvalidateIntrinsic)(id, SEL) = NULL;
+static BOOL gEncore15InSelfSizingFlush = NO;
 static void (*gEncore15OrigSheetSetDetents)(id, SEL, NSArray *) = NULL;
 static void (*gEncore15OrigSheetSetSelectedDetent)(id, SEL, NSString *) = NULL;
 static void (*gEncore15OrigSheetSetLargestUndimmed)(id, SEL, NSString *) = NULL;
@@ -281,12 +283,14 @@ static void encore15_register_tv_for_tlm(id tlm, UITextView *tv) {
     encore15_register_tv_for_owner(tlm, kEncore15TLMTextViewsKey, tv);
 }
 
-static void encore15_stream_diag_log(NSString *line) {
-    static int sCount = 0;
-    if (sCount >= 60) return;
+static void encore15_stream_diag_log_bucket(int bucket, NSString *line) {
+    static int sCounts[2] = {0, 0};
+    int limit = (bucket == 0) ? 12 : 45;
+    int idx = (bucket == 0) ? 0 : 1;
+    if (sCounts[idx] >= limit) return;
     NSString *flag = [NSTemporaryDirectory() stringByAppendingPathComponent:@"encore-log-layout"];
     if (access(flag.fileSystemRepresentation, F_OK) != 0) return;
-    sCount++;
+    sCounts[idx]++;
     NSString *logPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"encore_layout.log"];
     FILE *f = fopen(logPath.fileSystemRepresentation, "a");
     if (!f) return;
@@ -294,19 +298,31 @@ static void encore15_stream_diag_log(NSString *line) {
     fclose(f);
 }
 
-static void encore15_mark_textviews_in_subtree(UIView *view, int depth) {
-    if (!view || depth > 8) return;
+static void encore15_stream_diag_log(NSString *line) {
+    encore15_stream_diag_log_bucket(0, line);
+}
+
+static void encore15_mark_textviews_in_subtree(UIView *view, UIView *stopAt, int depth) {
+    if (!view || depth > 10) return;
     if ([view isKindOfClass:[UITextView class]]) {
         UITextView *tv = (UITextView *)view;
         if (!tv.scrollEnabled) {
-            [tv invalidateIntrinsicContentSize];
+            if (tv.layoutManager && tv.textContainer) {
+                @try {
+                    [tv.layoutManager ensureLayoutForTextContainer:tv.textContainer];
+                } @catch (NSException *ex) { (void)ex; }
+            }
+            for (UIView *cur = tv; cur && cur != stopAt; cur = cur.superview) {
+                [cur invalidateIntrinsicContentSize];
+                [cur setNeedsLayout];
+            }
         }
         [tv setNeedsLayout];
         [tv setNeedsDisplay];
         return;
     }
     for (UIView *sub in view.subviews) {
-        encore15_mark_textviews_in_subtree(sub, depth + 1);
+        encore15_mark_textviews_in_subtree(sub, stopAt, depth + 1);
     }
 }
 
@@ -337,35 +353,56 @@ static void encore15_schedule_cv_self_sizing(UICollectionView *cv, NSArray<NSInd
         }
         NSArray<NSIndexPath *> *allIPs = set.allObjects;
         [set removeAllObjects];
-        NSInteger sections = strongCV.numberOfSections;
-        NSMutableArray<NSIndexPath *> *valid = [NSMutableArray arrayWithCapacity:allIPs.count];
-        for (NSIndexPath *ip in allIPs) {
-            if (ip.section >= 0 && ip.section < sections &&
-                ip.item >= 0 && ip.item < [strongCV numberOfItemsInSection:ip.section]) {
-                [valid addObject:ip];
-                UICollectionViewCell *cell = [strongCV cellForItemAtIndexPath:ip];
-                if (cell) {
-                    encore15_mark_textviews_in_subtree(cell.contentView, 0);
-                    [cell.contentView setNeedsLayout];
-                    [cell setNeedsLayout];
-                }
-            }
-        }
-        if (valid.count == 0) return;
         UICollectionViewLayout *layout = strongCV.collectionViewLayout;
-        if (layout) {
-            Class ctxCls = [[layout class] invalidationContextClass];
-            if (ctxCls) {
-                UICollectionViewLayoutInvalidationContext *ctx = [[ctxCls alloc] init];
-                if ([ctx respondsToSelector:@selector(invalidateItemsAtIndexPaths:)]) {
-                    @try {
-                        [ctx invalidateItemsAtIndexPaths:valid];
-                        [layout invalidateLayoutWithContext:ctx];
-                    } @catch (NSException *ex) { (void)ex; }
+        if (!layout) return;
+        NSInteger sections = strongCV.numberOfSections;
+        BOOL didInvalidate = NO;
+        gEncore15InSelfSizingFlush = YES;
+        @try {
+            for (NSIndexPath *ip in allIPs) {
+                if (ip.section < 0 || ip.section >= sections ||
+                    ip.item < 0 || ip.item >= [strongCV numberOfItemsInSection:ip.section]) {
+                    continue;
                 }
+                UICollectionViewCell *cell = [strongCV cellForItemAtIndexPath:ip];
+                if (!cell) continue;
+                encore15_mark_textviews_in_subtree(cell.contentView, cell, 0);
+                [cell.contentView setNeedsLayout];
+                [cell setNeedsLayout];
+                @try {
+                    UICollectionViewLayoutAttributes *origAttr = [layout layoutAttributesForItemAtIndexPath:ip];
+                    if (origAttr) {
+                        UICollectionViewLayoutAttributes *origCopy = [origAttr copy];
+                        UICollectionViewLayoutAttributes *prefAttr = [cell preferredLayoutAttributesFittingAttributes:origCopy];
+                        if (prefAttr) {
+                            BOOL should = [layout shouldInvalidateLayoutForPreferredLayoutAttributes:prefAttr
+                                                                              withOriginalAttributes:origAttr];
+                            encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[StreamCell] ip=%ld-%ld orig=(%.1f,%.1f) pref=(%.1f,%.1f) should=%d",
+                                (long)ip.section, (long)ip.item,
+                                origAttr.size.width, origAttr.size.height,
+                                prefAttr.size.width, prefAttr.size.height,
+                                should ? 1 : 0]);
+                            if (should) {
+                                UICollectionViewLayoutInvalidationContext *ctx =
+                                    [layout invalidationContextForPreferredLayoutAttributes:prefAttr
+                                                                     withOriginalAttributes:origAttr];
+                                if (ctx) {
+                                    [UIView performWithoutAnimation:^{
+                                        [layout invalidateLayoutWithContext:ctx];
+                                    }];
+                                    didInvalidate = YES;
+                                }
+                            }
+                        }
+                    }
+                } @catch (NSException *ex) { (void)ex; }
             }
+            if (didInvalidate) {
+                [strongCV setNeedsLayout];
+            }
+        } @finally {
+            gEncore15InSelfSizingFlush = NO;
         }
-        [strongCV setNeedsLayout];
     });
 }
 
@@ -407,7 +444,7 @@ static void encore15_notify_tv_height_change(UITextView *tv, BOOL forceSelfSizin
     if (cell && cv) {
         NSIndexPath *ip = [cv indexPathForCell:cell];
         if (ip) {
-            encore15_stream_diag_log([NSString stringWithFormat:@"[StreamTV] cls=%@ len=%lu oldH=%.1f fitH=%.1f ip=%ld-%ld",
+            encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[StreamTV] cls=%@ len=%lu oldH=%.1f fitH=%.1f ip=%ld-%ld",
                 NSStringFromClass(tv.class), (unsigned long)tv.attributedText.length, tv.bounds.size.height, fitH, (long)ip.section, (long)ip.item]);
             encore15_schedule_cv_self_sizing(cv, @[ip]);
         }
@@ -806,9 +843,29 @@ static void encore15_cv_reconfigureItemsAtIndexPaths(UICollectionView *self, SEL
         gEncore15OrigCVReconfigure(self, _cmd, indexPaths);
     }
     if (indexPaths.count > 0 && [NSThread isMainThread] && self.window) {
-        encore15_stream_diag_log([NSString stringWithFormat:@"[StreamCV] reconfigure count=%lu first=%ld-%ld",
+        encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[StreamCV] reconfigure count=%lu first=%ld-%ld",
             (unsigned long)indexPaths.count, (long)indexPaths.firstObject.section, (long)indexPaths.firstObject.item]);
         encore15_schedule_cv_self_sizing(self, indexPaths);
+    }
+}
+
+static void encore15_cell_invalidateIntrinsicContentSize(UICollectionViewCell *self, SEL _cmd) {
+    if (gEncore15OrigCellInvalidateIntrinsic) {
+        gEncore15OrigCellInvalidateIntrinsic(self, _cmd);
+    }
+    if (gEncore15InSelfSizingFlush || ![NSThread isMainThread] || !self.window) return;
+    UICollectionView *cv = nil;
+    UIView *cur = self.superview;
+    for (int depth = 0; cur && depth < 5; depth++, cur = cur.superview) {
+        if ([cur isKindOfClass:[UICollectionView class]]) {
+            cv = (UICollectionView *)cur;
+            break;
+        }
+    }
+    if (!cv) return;
+    NSIndexPath *ip = [cv indexPathForCell:self];
+    if (ip) {
+        encore15_schedule_cv_self_sizing(cv, @[ip]);
     }
 }
 
@@ -913,6 +970,19 @@ static void encore15_install_textkit2_bridge(void) {
             if (orig && orig != (IMP)encore15_cv_reconfigureItemsAtIndexPaths) {
                 gEncore15OrigCVReconfigure = (void (*)(id, SEL, NSArray<NSIndexPath *> *))orig;
                 method_setImplementation(reconfM, (IMP)encore15_cv_reconfigureItemsAtIndexPaths);
+            }
+        }
+        // iOS 16+ UICollectionView.selfSizingInvalidation 兼容：仅在 UICollectionViewCell 上覆写 invalidateIntrinsicContentSize（不动 UIView）
+        Class cellCls = [UICollectionViewCell class];
+        SEL invIntrinsicSel = @selector(invalidateIntrinsicContentSize);
+        Method cellInvM = class_getInstanceMethod(cellCls, invIntrinsicSel);
+        if (cellInvM) {
+            IMP orig = method_getImplementation(cellInvM);
+            if (orig && orig != (IMP)encore15_cell_invalidateIntrinsicContentSize) {
+                gEncore15OrigCellInvalidateIntrinsic = (void (*)(id, SEL))orig;
+                if (!class_addMethod(cellCls, invIntrinsicSel, (IMP)encore15_cell_invalidateIntrinsicContentSize, method_getTypeEncoding(cellInvM))) {
+                    method_setImplementation(cellInvM, (IMP)encore15_cell_invalidateIntrinsicContentSize);
+                }
             }
         }
     });

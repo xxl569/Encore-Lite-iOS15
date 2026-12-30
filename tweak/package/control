@@ -1,6 +1,6 @@
 Package: dev.px86.encore-lite15
 Name: Encore Lite (iOS 15)
-Version: 0.5.7-ios15.41
+Version: 0.5.7-ios15.42
 Architecture: @ARCHITECTURE@
 Section: Tweaks
 Maintainer: px86 <68357832+px86-dev@users.noreply.github.com>
