@@ -131,6 +131,8 @@ MODULES = [
     ('EncoreLayout15', ['../tweak/ios15/compat/SwiftUI15Layout.swift'], 'SwiftUI', []),
     ('EncorePlaceholder15', ['../tweak/ios15/compat/SwiftUI15Placeholder.swift'], None, []),
     ('EncoreUIKit15', ['../tweak/ios15/compat/UIKit15.swift'], 'UIKit', []),
+    ('EncoreAccessibilityNotif15', ['missing/uikit/AccessibilityNotifications.swift'], 'Accessibility', []),
+    ('EncoreAccessibilityAttr15', ['missing/uikit/AccessibilityAttributes.swift'], 'Accessibility', []),
     ('EncoreStringProcessing15', ['../tweak/ios15/compat/StringProcessing15.swift'], '_StringProcessing', []),
     ('EncoreStreamCompat', ['baseline/streamcompat/stream.swift'], None, []),
     ('Dispatch@attrs', ['baseline/dshim/attrs.swift'], 'Dispatch', ['-I', str(SHIMS / 'baseline/dshim')]),
@@ -1135,8 +1137,9 @@ def main():
         'baseline/lazystate/alias.s',
         'baseline/swiftui_ext/alias.s',
         'baseline/transitions/alias.s',
+        'missing/uikit/Aliases.s',
     ):
-        for target_sym, src_sym in re.findall(r'^\.set\s+(\S+),\s*(\S+)\s*$', (SHIMS / alias_s).read_text(), re.M):
+        for target_sym, src_sym in re.findall(r'^\s*\.set\s+(\S+),\s*(\S+)\s*$', (SHIMS / alias_s).read_text(), re.M):
             if target_sym.endswith('MXM') or target_sym in have15:
                 continue
             aliases.setdefault(src_sym, target_sym)
@@ -1184,6 +1187,23 @@ def main():
             if s in aliases:
                 provided.setdefault(aliases[s], name)
                 alias[s] = aliases[s]
+            if name == 'EncoreAccessibilityMore':
+                if s.endswith('FocusNotificationsO13LayoutChangedVMa'):
+                    dst = '_$s13Accessibility0A12NotificationO13LayoutChangedVMa'
+                    provided.setdefault(dst, name)
+                    alias[s] = dst
+                elif 'FocusNotificationsO13LayoutChangedVAA' in s and s.endswith('WP'):
+                    dst = '_$s13Accessibility0A12NotificationO13LayoutChangedVAA01_A13NotificationsAAWP'
+                    provided.setdefault(dst, name)
+                    alias[s] = dst
+                elif s.endswith('FocusNotificationsO13ScreenChangedVMa'):
+                    dst = '_$s13Accessibility0A12NotificationO13ScreenChangedVMa'
+                    provided.setdefault(dst, name)
+                    alias[s] = dst
+                elif 'FocusNotificationsO13ScreenChangedVAA' in s and s.endswith('WP'):
+                    dst = '_$s13Accessibility0A12NotificationO13ScreenChangedVAA01_A13NotificationsAAWP'
+                    provided.setdefault(dst, name)
+                    alias[s] = dst
 
     for name, path in objects.items():
         for s in defined_names(path):

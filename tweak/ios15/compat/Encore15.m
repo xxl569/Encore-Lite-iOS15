@@ -1753,6 +1753,190 @@ static void encore15_install_all(void) {
     encore15_install_lightweight_text_fix();
 }
 
+// -----------------------------------------------------------------------------
+// 13. 按需真机自动验收钩子（仅当沙盒 <TMPDIR>/encore-selfcheck 存在时激活，平时零开销）
+//     支持导出视图树关键布局指标与 1x 进程内截屏 PNG，执行后自动清除开关文件。
+// -----------------------------------------------------------------------------
+static BOOL gEncore15SelfCheckRan = NO;
+
+static void encore15_selfcheck_walk(UIView *v, NSInteger depth, NSMutableString *out,
+                                    NSInteger *cells, NSInteger *textViews, NSInteger *anomalies) {
+    if (!v || depth > 28) return;
+    NSString *cls = NSStringFromClass([v class]) ?: @"";
+    BOOL isCell = [v isKindOfClass:[UICollectionViewCell class]] || [v isKindOfClass:[UITableViewCell class]];
+    BOOL isText = [v isKindOfClass:[UITextView class]] || [v isKindOfClass:[UILabel class]] ||
+                  [cls containsString:@"LightweightTextView"] || [cls containsString:@"ParagraphTextView"] ||
+                  [cls containsString:@"StreamingParagraphTextView"];
+    BOOL isInteresting = isCell || isText || [v isKindOfClass:[UICollectionView class]] ||
+                         [cls containsString:@"CardBlock"] || [cls containsString:@"_EncoreHostingContentView"] ||
+                         [cls containsString:@"_UIHostingView"];
+    if (isCell) (*cells)++;
+    if (isText) (*textViews)++;
+
+    if (isInteresting && !v.hidden && v.alpha > 0.01) {
+        CGRect f = v.frame;
+        CGSize ic = CGSizeMake(-1, -1);
+        if (isText || [cls containsString:@"_EncoreHostingContentView"]) {
+            ic = [v intrinsicContentSize];
+        }
+        NSString *snippet = @"";
+        if ([v isKindOfClass:[UILabel class]]) {
+            snippet = [(UILabel *)v text] ?: @"";
+        } else if ([v isKindOfClass:[UITextView class]]) {
+            snippet = [(UITextView *)v text] ?: @"";
+        } else if ([v respondsToSelector:@selector(attributedText)]) {
+            @try {
+                id at = [v valueForKey:@"attributedText"];
+                if ([at isKindOfClass:[NSAttributedString class]]) snippet = [(NSAttributedString *)at string] ?: @"";
+            } @catch (__unused NSException *e) {}
+        } else if ([v respondsToSelector:@selector(text)]) {
+            @try {
+                id t = [v valueForKey:@"text"];
+                if ([t isKindOfClass:[NSString class]]) snippet = (NSString *)t;
+            } @catch (__unused NSException *e) {}
+        }
+        if (snippet.length > 0) {
+            snippet = [[snippet stringByReplacingOccurrencesOfString:@"\n" withString:@" "]
+                       stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+            if (snippet.length > 48) snippet = [snippet substringToIndex:48];
+        }
+
+        NSMutableString *flags = [NSMutableString string];
+        if (f.size.height >= 9000.0 || f.size.width >= 9000.0) {
+            [flags appendString:@" [ANOMALY:EXPLODED_SIZE]"];
+            (*anomalies)++;
+        }
+        if (isText && snippet.length > 0) {
+            if (f.size.width <= 1.0 || f.size.height <= 1.0) {
+                [flags appendString:@" [ANOMALY:ZERO_SIZE]"];
+                (*anomalies)++;
+            } else if (f.size.width > 10.0) {
+                CGSize fit = [v sizeThatFits:CGSizeMake(f.size.width, CGFLOAT_MAX)];
+                if (fit.height > 1.0 && fit.height < 9000.0 && fit.height > f.size.height + 12.0) {
+                    [flags appendFormat:@" [ANOMALY:CLIPPED fitH=%.1f]", fit.height];
+                    (*anomalies)++;
+                }
+            }
+        }
+        if (out.length < 32000) {
+            [out appendFormat:@"%*s%s frame=(%.1f,%.1f %.1fx%.1f) ic=(%.1f,%.1f) clip=%d%s%s%s\n",
+             (int)(depth * 2), "", cls.UTF8String,
+             f.origin.x, f.origin.y, f.size.width, f.size.height,
+             ic.width, ic.height, (int)v.clipsToBounds,
+             snippet.length ? " txt=\"" : "", snippet.UTF8String, snippet.length ? "\"" : ""];
+            if (flags.length > 0) {
+                [out appendFormat:@"%*s  !%s\n", (int)(depth * 2), "", flags.UTF8String];
+            }
+        }
+    }
+    for (UIView *sub in v.subviews) {
+        encore15_selfcheck_walk(sub, depth + 1, out, cells, textViews, anomalies);
+    }
+}
+
+static void encore15_selfcheck_execute(NSString *cmd, NSString *flagPath) {
+    if (gEncore15SelfCheckRan) return;
+    gEncore15SelfCheckRan = YES;
+    NSString *tmpDir = NSTemporaryDirectory();
+    NSString *logPath = [tmpDir stringByAppendingPathComponent:@"encore_selfcheck.log"];
+    NSString *pngPath = [tmpDir stringByAppendingPathComponent:@"encore_selfcheck.png"];
+
+    @try {
+        NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                if (!w.hidden && w.alpha > 0.01 && w.bounds.size.width > 1.0 && w.bounds.size.height > 1.0) {
+                    [wins addObject:w];
+                }
+            }
+        }
+        UIWindow *keyWin = nil;
+        for (UIWindow *w in wins) {
+            if (w.isKeyWindow) { keyWin = w; break; }
+        }
+        if (!keyWin && wins.count > 0) keyWin = wins.lastObject;
+
+        NSMutableString *log = [NSMutableString string];
+        [log appendFormat:@"SELFCHECK_CMD: %@\n", cmd];
+        [log appendFormat:@"WINDOWS: %lu | KEY_WIN: %@ bounds=%.1fx%.1f\n",
+         (unsigned long)wins.count, keyWin ? NSStringFromClass([keyWin class]) : @"NONE",
+         keyWin ? keyWin.bounds.size.width : 0.0, keyWin ? keyWin.bounds.size.height : 0.0];
+
+        if (keyWin && keyWin.rootViewController) {
+            UIViewController *top = keyWin.rootViewController;
+            while (top.presentedViewController) top = top.presentedViewController;
+            [log appendFormat:@"ROOT_VC: %@ | TOP_VC: %@\n",
+             NSStringFromClass([keyWin.rootViewController class]), NSStringFromClass([top class])];
+        }
+
+        NSInteger cells = 0, textViews = 0, anomalies = 0;
+        if ([cmd containsString:@"tree"] && keyWin) {
+            encore15_selfcheck_walk(keyWin, 0, log, &cells, &textViews, &anomalies);
+        }
+        [log appendFormat:@"SELFCHECK_SUMMARY: windows=%lu cells=%ld textViews=%ld anomalies=%ld\n",
+         (unsigned long)wins.count, (long)cells, (long)textViews, (long)anomalies];
+
+        if ([cmd containsString:@"screenshot"] && keyWin) {
+            UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+            fmt.scale = 1.0;
+            fmt.opaque = YES;
+            UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:keyWin.bounds format:fmt];
+            UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext * __unused ctx) {
+                [keyWin drawViewHierarchyInRect:keyWin.bounds afterScreenUpdates:YES];
+            }];
+            NSData *png = UIImagePNGRepresentation(img);
+            if (png.length > 0) {
+                [png writeToFile:pngPath atomically:YES];
+                [log appendFormat:@"SELFCHECK_PNG: %lu bytes (%.0fx%.0f@1x)\n",
+                 (unsigned long)png.length, img.size.width, img.size.height];
+            } else {
+                [log appendString:@"SELFCHECK_PNG: FAILED\n"];
+            }
+        }
+        [log writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    } @catch (NSException *e) {
+        NSString *err = [NSString stringWithFormat:@"SELFCHECK_EXCEPTION: %@ | %@\n", e.name, e.reason];
+        [err writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    [[NSFileManager defaultManager] removeItemAtPath:flagPath error:nil];
+}
+
+static void encore15_arm_selfcheck_if_requested(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *flagPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"encore-selfcheck"];
+        if (access(flagPath.fileSystemRepresentation, F_OK) != 0) return;
+        NSString *raw = [NSString stringWithContentsOfFile:flagPath encoding:NSUTF8StringEncoding error:nil];
+        NSString *cmd = [[raw ?: @"tree,screenshot" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] copy];
+        double delaySec = 4.5;
+        NSRange wr = [cmd rangeOfString:@"wait="];
+        if (wr.location != NSNotFound) {
+            double v = [[cmd substringFromIndex:NSMaxRange(wr)] doubleValue];
+            if (v >= 0.5 && v <= 20.0) delaySec = v;
+        }
+        __block id obs = nil;
+        obs = [[NSNotificationCenter defaultCenter]
+               addObserverForName:UIApplicationDidBecomeActiveNotification
+                           object:nil
+                            queue:[NSOperationQueue mainQueue]
+                       usingBlock:^(__unused NSNotification *n) {
+            if (obs) {
+                [[NSNotificationCenter defaultCenter] removeObserver:obs];
+                obs = nil;
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                encore15_selfcheck_execute(cmd, flagPath);
+            });
+        }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((delaySec + 2.0) * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            encore15_selfcheck_execute(cmd, flagPath);
+        });
+    });
+}
+
 __attribute__((constructor))
 static void encore15_install_runtime_shims(void) {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 15) return;
@@ -1760,5 +1944,6 @@ static void encore15_install_runtime_shims(void) {
     // 兜底延迟加载的框架（如 UserNotifications / WebKit）
     dispatch_async(dispatch_get_main_queue(), ^{
         encore15_install_all();
+        encore15_arm_selfcheck_if_requested();
     });
 }
