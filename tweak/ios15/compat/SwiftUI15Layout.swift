@@ -615,23 +615,27 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
         let indexed = Array(childList.enumerated())
         let cacheBox = dimsBox
         ZStack(alignment: .topLeading) {
-            // 零高度父容器宽度探针：紧凑型锁宽后不再撑大 HStack
+            // 零高度父容器宽度探针：隐藏渲染且禁用命中测试，避免在 UIHostingPassthroughView 下生成拦截层
             Color.clear
                 .frame(
                     width: (!result.isFlexibleWidth && result.containerSize != nil && result.containerSize!.width > 0) ? result.containerSize!.width : nil,
                     height: 0
                 )
+                .hidden()
+                .allowsHitTesting(false)
                 .background(
                     GeometryReader { g in
                         _encoreProbeHost(cacheBox, g.frame(in: .global))
+                            .hidden()
                             .preference(key: _EncoreProposedWidthKey.self, value: g.size.width)
                     }
+                    .allowsHitTesting(false)
                 )
             if let cs = result.containerSize, cs.width > 0, cs.height > 0 {
                 if result.isFlexibleWidth {
-                    Color.clear.frame(height: cs.height)
+                    Color.clear.frame(height: cs.height).hidden().allowsHitTesting(false)
                 } else {
-                    Color.clear.frame(width: cs.width, height: cs.height)
+                    Color.clear.frame(width: cs.width, height: cs.height).hidden().allowsHitTesting(false)
                 }
             }
             ForEach(indexed, id: \.element.id) { idx, child in
@@ -651,6 +655,8 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
                 child
                     .background(
                         Color.clear
+                            .hidden()
+                            .allowsHitTesting(false)
                             .alignmentGuide(.leading) { d in
                                 cacheBox.byIndex[idx] = d
                                 cacheBox.lastAny = d
@@ -660,8 +666,10 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
                     .background(
                         GeometryReader { g in
                             _encoreProbeChild(cacheBox, idx, g.frame(in: .global))
+                                .hidden()
                                 .preference(key: _EncoreChildSizeKey.self, value: [idx: g.size])
                         }
+                        .allowsHitTesting(false)
                     )
                     .frame(
                         width: isHidden ? 1 : placed?.frameWidth,

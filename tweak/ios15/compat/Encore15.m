@@ -164,6 +164,7 @@ static void (*gEncore15OrigSheetSetLargestUndimmed)(id, SEL, NSString *) = NULL;
 static void (*gEncore15OrigVoiceCaptionsSetDelegate)(id, SEL, id) = NULL;
 static void (*gEncore15OrigVoiceCaptionsNotify)(id, SEL) = NULL;
 static void (*gEncore15OrigVoiceCaptionsHandleWord)(id, SEL, double, id) = NULL;
+static UIView *(*gEncore15OrigPassthroughHitTest)(UIView *, SEL, CGPoint, UIEvent *) = NULL;
 
 static id encore15_sheet_medium_detent(void) {
     static Class cls = Nil;
@@ -1030,6 +1031,94 @@ static void encore15_install_voice_captions_guard(void) {
     });
 }
 
+// 判断一个 CALayer 是否承载真实可见绘制内容（用于过滤 iOS 15 SwiftUI 产生的透明全屏空图层）
+static BOOL encore15_layer_has_visible_content(CALayer *layer) {
+    if (!layer || layer.hidden || layer.opacity < 0.01f) return NO;
+    if (layer.contents != nil) return YES;
+    if (layer.backgroundColor && CGColorGetAlpha(layer.backgroundColor) > 0.01) return YES;
+    if (layer.borderWidth > 0.01 && layer.borderColor && CGColorGetAlpha(layer.borderColor) > 0.01) return YES;
+    return NO;
+}
+
+static BOOL encore15_hosting_has_real_layer_hit(UIView *hostView, CGPoint ptInHost) {
+    CALayer *rootLayer = hostView.layer;
+    if (!rootLayer) return NO;
+    NSArray<CALayer *> *subs = rootLayer.sublayers;
+    for (CALayer *sub in subs) {
+        if (sub.hidden || sub.opacity < 0.01f) continue;
+        if ([sub.delegate isKindOfClass:[UIView class]]) continue;
+        CALayer *hitLayer = [sub hitTest:ptInHost];
+        if (!hitLayer || hitLayer.delegate != nil) continue;
+        if (encore15_layer_has_visible_content(hitLayer)) {
+            CGRect b = hitLayer.bounds;
+            // 排除覆盖几乎整屏的透明/大面积背景占位层
+            if (b.size.width < 380.0 || b.size.height < 500.0) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+// iOS 15 SwiftUI 在 UIHostingPassthroughView 下会生成全屏 _UIInheritedView / PlatformViewHost / 透明 CALayer，
+// 导致语音聊天叠加层截留全屏滑动触摸事件，底下聊天列表无法向下滑动。
+static UIView *encore15_passthrough_hitTest(UIView *self, SEL _cmd, CGPoint point, UIEvent *event) {
+    if (!gEncore15OrigPassthroughHitTest) return nil;
+    UIView *hit = gEncore15OrigPassthroughHitTest(self, _cmd, point, event);
+    if (!hit) return nil;
+    if (hit == self) return nil;
+    const char *cname = object_getClassName(hit);
+    BOOL shouldPass = NO;
+    if ([hit isKindOfClass:[UIControl class]] ||
+        [hit isKindOfClass:[UITextView class]] ||
+        [hit isKindOfClass:[UITextField class]] ||
+        [hit isKindOfClass:[UIScrollView class]]) {
+        shouldPass = NO;
+    } else if (cname && strstr(cname, "_UIInheritedView")) {
+        // _UIInheritedView 为 SwiftUI 纯几何包装视图，停在它自身说明子视图均未接受触摸
+        shouldPass = YES;
+    } else if (cname && strstr(cname, "PlatformViewHost")) {
+        // iOS 15 PlatformViewHost 包裹的 UIKit 视图拒绝触摸时会错误回退返回 PlatformViewHost 自身
+        shouldPass = YES;
+        for (UIView *sub in hit.subviews) {
+            if (sub.hidden || sub.alpha < 0.01 || !sub.userInteractionEnabled) continue;
+            CGPoint p = [self convertPoint:point toView:sub];
+            if ([sub hitTest:p withEvent:event] != nil) {
+                shouldPass = NO;
+                break;
+            }
+        }
+    } else if (cname && strstr(cname, "HostingView")) {
+        CGPoint ptInHost = [self convertPoint:point toView:hit];
+        if (!encore15_hosting_has_real_layer_hit(hit, ptInHost)) {
+            shouldPass = YES;
+        }
+    }
+    static int sHitLogCount = 0;
+    if (sHitLogCount < 12) {
+        sHitLogCount++;
+        encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[PassthroughHit] pt=(%.0f,%.0f) raw=%s sz=(%.0f,%.0f) pass=%d",
+            point.x, point.y, cname ?: "?", hit.bounds.size.width, hit.bounds.size.height, shouldPass ? 1 : 0]);
+    }
+    return shouldPass ? nil : hit;
+}
+
+static void encore15_install_passthrough_hit_test_fix(void) {
+    Class ptCls = objc_getClass("_TtC81googlemac_iPhone_Gemini_Shared_Live_Input_Implementation_UIHostingPassthroughView24UIHostingPassthroughView");
+    if (!ptCls) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method mHit = class_getInstanceMethod(ptCls, @selector(hitTest:withEvent:));
+        if (mHit) {
+            IMP orig = method_getImplementation(mHit);
+            if (orig && orig != (IMP)encore15_passthrough_hitTest) {
+                gEncore15OrigPassthroughHitTest = (UIView *(*)(UIView *, SEL, CGPoint, UIEvent *))orig;
+                method_setImplementation(mHit, (IMP)encore15_passthrough_hitTest);
+            }
+        }
+    });
+}
+
 static id __attribute__((ns_returns_retained)) encore15_tv_initUsingTextLayoutManager(
     id __attribute__((ns_consumed)) self,
     SEL _cmd,
@@ -1444,6 +1533,7 @@ static void encore15_install_all(void) {
     encore15_add_assoc_int([UITableView class], "selfSizingInvalidation", "setSelfSizingInvalidation:", 1);
     encore15_add_assoc_int([UIPageControl class], "direction", "setDirection:", 0);
     encore15_install_voice_captions_guard();
+    encore15_install_passthrough_hit_test_fix();
 }
 
 __attribute__((constructor))
