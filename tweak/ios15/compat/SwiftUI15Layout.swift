@@ -19,6 +19,25 @@ public struct ViewSpacing: Sendable {
     public func distance(to next: EncoreLayout15::ViewSpacing, along axis: Axis) -> CGFloat { 0 }
 }
 
+private let _encoreMaxDim: CGFloat = 10_000
+
+@inline(__always)
+private func _encoreValidDim(_ v: CGFloat?) -> CGFloat? {
+    guard let x = v, x.isFinite, x >= 0, x <= _encoreMaxDim else { return nil }
+    return x
+}
+
+@inline(__always)
+private func _encorePositiveDim(_ v: CGFloat?) -> CGFloat? {
+    guard let x = v, x.isFinite, x > 0.01, x <= _encoreMaxDim else { return nil }
+    return x
+}
+
+@inline(__always)
+private func _encoreValidCoord(_ v: CGFloat) -> Bool {
+    v.isFinite && abs(v) <= _encoreMaxDim
+}
+
 internal struct _EncorePlacedChild {
     var origin: CGPoint
     var frameWidth: CGFloat?
@@ -79,27 +98,21 @@ public struct LayoutSubview: Equatable {
     }
 
     public func sizeThatFits(_ proposal: SwiftUI.ProposedViewSize) -> CGSize {
+        let baseW = _encoreValidDim(_measuredSize.width) ?? 0
+        let baseH = _encoreValidDim(_measuredSize.height) ?? 0
         let w: CGFloat
-        if let pw = proposal.width {
-            if pw.isFinite {
-                w = _measuredSize.width > 0 ? Swift.min(_measuredSize.width, pw) : pw
-            } else {
-                w = _measuredSize.width
-            }
+        if let pw = _encoreValidDim(proposal.width) {
+            w = baseW > 0 ? Swift.min(baseW, pw) : pw
         } else {
-            w = _measuredSize.width
+            w = baseW
         }
         let h: CGFloat
-        if let ph = proposal.height {
-            if ph.isFinite {
-                h = _measuredSize.height > 0 ? Swift.min(_measuredSize.height, ph) : ph
-            } else {
-                h = _measuredSize.height
-            }
+        if let ph = _encoreValidDim(proposal.height) {
+            h = baseH > 0 ? Swift.min(baseH, ph) : ph
         } else {
-            h = _measuredSize.height
+            h = baseH
         }
-        return CGSize(width: Swift.max(0, w), height: Swift.max(0, h))
+        return CGSize(width: Swift.max(0, Swift.min(w, _encoreMaxDim)), height: Swift.max(0, Swift.min(h, _encoreMaxDim)))
     }
 
     public func dimensions(in proposal: SwiftUI.ProposedViewSize) -> ViewDimensions {
@@ -108,39 +121,27 @@ public struct LayoutSubview: Equatable {
     }
 
     public func place(at position: CGPoint, anchor: UnitPoint = .topLeading, proposal: SwiftUI.ProposedViewSize) {
+        guard _encoreValidCoord(position.x), _encoreValidCoord(position.y) else { return }
+        let ax = _encoreValidCoord(anchor.x) ? anchor.x : 0
+        let ay = _encoreValidCoord(anchor.y) ? anchor.y : 0
         let fitSize = sizeThatFits(proposal)
-        let fw: CGFloat?
-        let boxW: CGFloat
-        if let pw = proposal.width, pw.isFinite {
-            let clampedW = Swift.max(0, pw)
-            fw = clampedW
-            boxW = clampedW
-        } else {
-            fw = nil
-            boxW = fitSize.width
-        }
-        let fh: CGFloat?
-        let boxH: CGFloat
-        if let ph = proposal.height, ph.isFinite {
-            let clampedH = Swift.max(0, ph)
-            fh = clampedH
-            boxH = clampedH
-        } else {
-            fh = nil
-            boxH = fitSize.height
-        }
-        let ox = position.x - anchor.x * boxW
-        let oy = position.y - anchor.y * boxH
-        if ox.isFinite && oy.isFinite {
-            let hidden = (fw != nil && fw! <= 0.01) || (fh != nil && fh! <= 0.01)
-            _box?.placements[_index] = _EncorePlacedChild(
-                origin: CGPoint(x: ox, y: oy),
-                frameWidth: fw,
-                frameHeight: fh,
-                alignment: _encoreAlignment(for: anchor),
-                isHidden: hidden
-            )
-        }
+        let validPW = _encoreValidDim(proposal.width)
+        let validPH = _encoreValidDim(proposal.height)
+        let hidden = (validPW != nil && validPW! <= 0.01) || (validPH != nil && validPH! <= 0.01)
+        let fw: CGFloat? = hidden ? nil : _encorePositiveDim(validPW)
+        let fh: CGFloat? = hidden ? nil : _encorePositiveDim(validPH)
+        let boxW = validPW ?? fitSize.width
+        let boxH = validPH ?? fitSize.height
+        let ox = position.x - ax * boxW
+        let oy = position.y - ay * boxH
+        guard _encoreValidCoord(ox), _encoreValidCoord(oy) else { return }
+        _box?.placements[_index] = _EncorePlacedChild(
+            origin: CGPoint(x: ox, y: oy),
+            frameWidth: fw,
+            frameHeight: fh,
+            alignment: _encoreAlignment(for: anchor),
+            isHidden: hidden
+        )
     }
 
     public subscript<K: EncoreLayout15::LayoutValueKey>(key: K.Type) -> K.Value {
@@ -262,12 +263,12 @@ public struct HStackLayout: EncoreLayout15::Layout {
             if i > 0 { totalW += sp }
             if sz.height > maxH { maxH = sz.height }
         }
-        let w = proposal.width.map { $0.isFinite ? Swift.min(totalW, $0) : totalW } ?? totalW
-        return CGSize(width: w, height: maxH)
+        let w = _encoreValidDim(proposal.width).map { Swift.min(totalW, $0) } ?? totalW
+        return CGSize(width: Swift.min(w, _encoreMaxDim), height: Swift.min(maxH, _encoreMaxDim))
     }
 
     public func placeSubviews(in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) {
-        guard !subviews.isEmpty else { return }
+        guard !subviews.isEmpty, _encoreValidCoord(bounds.minX), _encoreValidCoord(bounds.midY) else { return }
         let sp = spacing ?? 8
         var x = bounds.minX
         for sub in subviews {
@@ -317,11 +318,11 @@ public struct VStackLayout: EncoreLayout15::Layout {
             totalH += sz.height
             if i > 0 { totalH += sp }
         }
-        return CGSize(width: maxW, height: totalH)
+        return CGSize(width: Swift.min(maxW, _encoreMaxDim), height: Swift.min(totalH, _encoreMaxDim))
     }
 
     public func placeSubviews(in bounds: CGRect, proposal: SwiftUI.ProposedViewSize, subviews: EncoreLayout15::LayoutSubviews, cache: inout Void) {
-        guard !subviews.isEmpty else { return }
+        guard !subviews.isEmpty, _encoreValidCoord(bounds.minY), _encoreValidCoord(bounds.midX) else { return }
         let sp = spacing ?? 8
         var y = bounds.minY
         for sub in subviews {
@@ -400,7 +401,9 @@ private struct _EncoreChildSizeKey: PreferenceKey {
     static var defaultValue: [Int: CGSize] { [:] }
     static func reduce(value: inout [Int: CGSize], nextValue: () -> [Int: CGSize]) {
         for (k, v) in nextValue() {
-            value[k] = v
+            if _encoreValidDim(v.width) != nil && _encoreValidDim(v.height) != nil {
+                value[k] = v
+            }
         }
     }
 }
@@ -408,8 +411,7 @@ private struct _EncoreChildSizeKey: PreferenceKey {
 private struct _EncoreProposedWidthKey: PreferenceKey {
     static var defaultValue: CGFloat { 0 }
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        let n = nextValue()
-        if n > 0 && n.isFinite {
+        if let n = _encorePositiveDim(nextValue()) {
             value = n
         }
     }
@@ -465,9 +467,9 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
 
         // 若父容器处于水平 fixedSize（.unspecified），Color.clear 仅返回 10pt 占位宽，识别后回退为 nil
         let effectiveProposedW: CGFloat?
-        if let pw = proposedWidth, pw > 10.5 && pw.isFinite {
+        if let pw = _encorePositiveDim(proposedWidth), pw > 10.5 {
             effectiveProposedW = pw
-        } else if let pw = proposedWidth, pw > 0 && pw.isFinite && sumW <= 10.5 {
+        } else if let pw = _encorePositiveDim(proposedWidth), sumW <= 10.5 {
             effectiveProposedW = pw
         } else {
             effectiveProposedW = nil
@@ -475,10 +477,10 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
 
         let proposal = SwiftUI.ProposedViewSize(width: effectiveProposedW, height: nil)
         let fit = layout.sizeThatFits(proposal: proposal, subviews: subviews, cache: &cache)
-        let validW = fit.width.isFinite && fit.width > 0 ? fit.width : nil
-        let validH = fit.height.isFinite && fit.height > 0 ? fit.height : nil
-        let boundsW = validW ?? (effectiveProposedW ?? (maxW > 0 ? maxW : 320))
-        let boundsH = validH ?? (maxH > 0 ? maxH : 44)
+        let validW = _encorePositiveDim(fit.width)
+        let validH = _encorePositiveDim(fit.height)
+        let boundsW = validW ?? (effectiveProposedW ?? (maxW > 0 ? Swift.min(maxW, _encoreMaxDim) : 320))
+        let boundsH = validH ?? (maxH > 0 ? Swift.min(maxH, _encoreMaxDim) : 44)
         let bounds = CGRect(x: 0, y: 0, width: boundsW, height: boundsH)
 
         layout.placeSubviews(
@@ -513,7 +515,11 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
                     }
                 )
             if let cs = result.containerSize, cs.width > 0, cs.height > 0 {
-                Color.clear.frame(width: cs.width, height: cs.height)
+                if result.isFlexibleWidth {
+                    Color.clear.frame(height: cs.height)
+                } else {
+                    Color.clear.frame(width: cs.width, height: cs.height)
+                }
             }
             ForEach(indexed, id: \.element.id) { idx, child in
                 let placed = result.placements[idx]
@@ -546,9 +552,10 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
                         alignment: placed?.alignment ?? .topLeading
                     )
                     .opacity(isHidden ? 0 : 1)
+                    .allowsHitTesting(!isHidden)
                     .offset(
-                        x: origin.x.isFinite ? origin.x : 0,
-                        y: origin.y.isFinite ? origin.y : 0
+                        x: _encoreValidCoord(origin.x) ? origin.x : 0,
+                        y: _encoreValidCoord(origin.y) ? origin.y : 0
                     )
             }
         }
@@ -558,19 +565,20 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
             alignment: .topLeading
         )
         .onPreferenceChange(_EncoreProposedWidthKey.self) { w in
-            guard w > 0 && w.isFinite else { return }
+            guard let validW = _encorePositiveDim(w) else { return }
             if let cur = proposedWidth {
-                if (result.isFlexibleWidth && abs(w - cur) > 0.5) || w > cur + 0.5 {
-                    proposedWidth = w
+                if (result.isFlexibleWidth && abs(validW - cur) > 0.5) || validW > cur + 0.5 {
+                    proposedWidth = validW
                 }
             } else {
-                proposedWidth = w
+                proposedWidth = validW
             }
         }
         .onPreferenceChange(_EncoreChildSizeKey.self) { measured in
             var next = childSizes
             var changed = false
             for (idx, sz) in measured {
+                guard _encoreValidDim(sz.width) != nil, _encoreValidDim(sz.height) != nil else { continue }
                 if (sz.width <= 0.5 && sz.height <= 0.5), let old = next[idx], (old.width > 0.5 || old.height > 0.5) {
                     continue
                 }
