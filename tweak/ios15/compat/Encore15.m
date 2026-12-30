@@ -143,7 +143,8 @@ static void (*gEncore15OrigSheetSetSelectedDetent)(id, SEL, NSString *) = NULL;
 static void (*gEncore15OrigSheetSetLargestUndimmed)(id, SEL, NSString *) = NULL;
 
 static id encore15_sheet_medium_detent(void) {
-    Class cls = objc_getClass("UISheetPresentationControllerDetent");
+    static Class cls = Nil;
+    if (!cls) cls = objc_getClass("UISheetPresentationControllerDetent");
     SEL sel = sel_registerName("mediumDetent");
     if (cls && [cls respondsToSelector:sel]) {
         return ((id (*)(id, SEL))objc_msgSend)((id)cls, sel);
@@ -152,7 +153,8 @@ static id encore15_sheet_medium_detent(void) {
 }
 
 static id encore15_sheet_large_detent(void) {
-    Class cls = objc_getClass("UISheetPresentationControllerDetent");
+    static Class cls = Nil;
+    if (!cls) cls = objc_getClass("UISheetPresentationControllerDetent");
     SEL sel = sel_registerName("largeDetent");
     if (cls && [cls respondsToSelector:sel]) {
         return ((id (*)(id, SEL))objc_msgSend)((id)cls, sel);
@@ -520,21 +522,33 @@ static void encore15_install_all(void) {
         "v@:"
     );
     if (sheetCls) {
-        Method mDet = class_getInstanceMethod(sheetCls, sel_registerName("setDetents:"));
-        if (mDet) {
-            gEncore15OrigSheetSetDetents = (void (*)(id, SEL, NSArray *))method_getImplementation(mDet);
-            method_setImplementation(mDet, (IMP)encore15_sheet_setDetents);
-        }
-        Method mSel = class_getInstanceMethod(sheetCls, sel_registerName("setSelectedDetentIdentifier:"));
-        if (mSel) {
-            gEncore15OrigSheetSetSelectedDetent = (void (*)(id, SEL, NSString *))method_getImplementation(mSel);
-            method_setImplementation(mSel, (IMP)encore15_sheet_setSelectedDetentIdentifier);
-        }
-        Method mUndim = class_getInstanceMethod(sheetCls, sel_registerName("setLargestUndimmedDetentIdentifier:"));
-        if (mUndim) {
-            gEncore15OrigSheetSetLargestUndimmed = (void (*)(id, SEL, NSString *))method_getImplementation(mUndim);
-            method_setImplementation(mUndim, (IMP)encore15_sheet_setLargestUndimmedDetentIdentifier);
-        }
+        static dispatch_once_t sheetSwizzleOnce;
+        dispatch_once(&sheetSwizzleOnce, ^{
+            Method mDet = class_getInstanceMethod(sheetCls, sel_registerName("setDetents:"));
+            if (mDet) {
+                IMP orig = method_getImplementation(mDet);
+                if (orig && orig != (IMP)encore15_sheet_setDetents) {
+                    gEncore15OrigSheetSetDetents = (void (*)(id, SEL, NSArray *))orig;
+                    method_setImplementation(mDet, (IMP)encore15_sheet_setDetents);
+                }
+            }
+            Method mSel = class_getInstanceMethod(sheetCls, sel_registerName("setSelectedDetentIdentifier:"));
+            if (mSel) {
+                IMP orig = method_getImplementation(mSel);
+                if (orig && orig != (IMP)encore15_sheet_setSelectedDetentIdentifier) {
+                    gEncore15OrigSheetSetSelectedDetent = (void (*)(id, SEL, NSString *))orig;
+                    method_setImplementation(mSel, (IMP)encore15_sheet_setSelectedDetentIdentifier);
+                }
+            }
+            Method mUndim = class_getInstanceMethod(sheetCls, sel_registerName("setLargestUndimmedDetentIdentifier:"));
+            if (mUndim) {
+                IMP orig = method_getImplementation(mUndim);
+                if (orig && orig != (IMP)encore15_sheet_setLargestUndimmedDetentIdentifier) {
+                    gEncore15OrigSheetSetLargestUndimmed = (void (*)(id, SEL, NSString *))orig;
+                    method_setImplementation(mUndim, (IMP)encore15_sheet_setLargestUndimmedDetentIdentifier);
+                }
+            }
+        });
     }
 
     // iOS 16+: -[UIWindowScene requestGeometryUpdateWithPreferences:errorHandler:] & effectiveGeometry
