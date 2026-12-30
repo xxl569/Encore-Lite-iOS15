@@ -208,8 +208,16 @@ extension View {
 
 // MARK: - iOS 16.0 核心容器视图与图形兼容层（ViewThatFits / NavigationStack / LabeledContent / UnevenRoundedRectangle / AnyShape / Grid / ContentTransition / ButtonMenuStyle / UIHostingControllerSizingOptions）
 
-private struct _EncoreFirstFitRoot: _VariadicView_UnaryViewRoot {
-    func body(children: _VariadicView.Children) -> some View {
+@frozen
+public struct _SizeFittingRoot: _VariadicView_UnaryViewRoot {
+    public var axes: Axis.Set
+
+    public init(axes: Axis.Set = [.horizontal, .vertical]) {
+        self.axes = axes
+    }
+
+    @ViewBuilder
+    public func body(children: _VariadicView.Children) -> some View {
         if let first = children.first {
             first
         }
@@ -226,7 +234,7 @@ public struct ViewThatFits<Content: View>: View {
     }
 
     public var body: some View {
-        _VariadicView.Tree(_EncoreFirstFitRoot()) { content }
+        _VariadicView.Tree(EncoreSwiftUI15::_SizeFittingRoot(axes: axes)) { content }
     }
 }
 
@@ -401,6 +409,19 @@ public struct GridRow<Content: View>: View {
 
     public var body: some View {
         HStack { content }
+    }
+}
+
+@frozen
+public struct _GridUnsizedAxesModifier: ViewModifier {
+    public var axes: Axis.Set
+
+    public init(axes: Axis.Set) {
+        self.axes = axes
+    }
+
+    public func body(content: Content) -> some View {
+        content
     }
 }
 

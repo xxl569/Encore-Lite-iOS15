@@ -203,6 +203,12 @@ public struct _LayoutRoot<L: EncoreLayout15::Layout>: _VariadicView_UnaryViewRoo
     }
 }
 
+@frozen
+public struct _LayoutTrait<Key: EncoreLayout15::LayoutValueKey>: _ViewTraitKey {
+    public typealias Value = Key.Value
+    public static var defaultValue: Key.Value { Key.defaultValue }
+}
+
 extension View {
     public func layoutValue<K: EncoreLayout15::LayoutValueKey>(key: K.Type, value: K.Value) -> some View {
         self
