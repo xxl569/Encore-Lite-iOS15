@@ -452,13 +452,98 @@ static void encore15_sync_tcs_to_views(id tcs, NSAttributedString *explicitAttr,
     else dispatch_async(dispatch_get_main_queue(), applyAll);
 }
 
+static void encore15_display_textview_tree(UIView *view, int depth) {
+    if (!view || depth > 3) return;
+    [view setNeedsDisplay];
+    for (UIView *sub in view.subviews) {
+        encore15_display_textview_tree(sub, depth + 1);
+    }
+}
+
+static NSRange encore15_tlm_range_to_nsrange(id tlm, id textRange, NSUInteger tvLen) {
+    if (!tlm || !textRange || tvLen == 0) return NSMakeRange(NSNotFound, 0);
+    SEL tcmSel = sel_registerName("textContentManager");
+    id tcm = [tlm respondsToSelector:tcmSel] ? ((id (*)(id, SEL))objc_msgSend)(tlm, tcmSel) : nil;
+    if (!tcm) return NSMakeRange(NSNotFound, 0);
+    SEL docSel = sel_registerName("documentRange");
+    SEL locSel = sel_registerName("location");
+    SEL endSel = sel_registerName("endLocation");
+    SEL offSel = sel_registerName("offsetFromLocation:toLocation:");
+    if (![tcm respondsToSelector:docSel] || ![tcm respondsToSelector:offSel] ||
+        ![textRange respondsToSelector:locSel] || ![textRange respondsToSelector:endSel]) {
+        return NSMakeRange(NSNotFound, 0);
+    }
+    id docRange = ((id (*)(id, SEL))objc_msgSend)(tcm, docSel);
+    if (!docRange || ![docRange respondsToSelector:locSel]) return NSMakeRange(NSNotFound, 0);
+    id docLoc = ((id (*)(id, SEL))objc_msgSend)(docRange, locSel);
+    id startLoc = ((id (*)(id, SEL))objc_msgSend)(textRange, locSel);
+    id endLoc = ((id (*)(id, SEL))objc_msgSend)(textRange, endSel);
+    if (!docLoc || !startLoc || !endLoc) return NSMakeRange(NSNotFound, 0);
+    NSInteger loc = ((NSInteger (*)(id, SEL, id, id))objc_msgSend)(tcm, offSel, docLoc, startLoc);
+    NSInteger len = ((NSInteger (*)(id, SEL, id, id))objc_msgSend)(tcm, offSel, startLoc, endLoc);
+    if (loc < 0 || len <= 0 || (NSUInteger)loc >= tvLen) return NSMakeRange(NSNotFound, 0);
+    if ((NSUInteger)loc + (NSUInteger)len > tvLen) {
+        len = (NSInteger)(tvLen - (NSUInteger)loc);
+    }
+    return NSMakeRange((NSUInteger)loc, (NSUInteger)len);
+}
+
+static void encore15_apply_tlm_render_op(id tlm, int op, id name, id value, id attrs, id textRange, const char *tag) {
+    NSArray<UITextView *> *views = encore15_copy_tvs_for_owner(tlm, kEncore15TLMTextViewsKey);
+    if (views.count == 0) return;
+    // 在调用线程先把 TextKit 2 NSTextRange 转成字符偏移，避免异步后 textRange 失效
+    NSUInteger maxLen = 0;
+    for (UITextView *tv in views) {
+        NSUInteger l = tv.textStorage ? tv.textStorage.length : tv.attributedText.length;
+        if (l > maxLen) maxLen = l;
+    }
+    NSRange rawRange = encore15_tlm_range_to_nsrange(tlm, textRange, maxLen);
+    id nameCopy = [name copy];
+    id valKeep = value;
+    NSDictionary *attrsCopy = [attrs isKindOfClass:[NSDictionary class]] ? [attrs copy] : nil;
+    encore15_stream_diag_log([NSString stringWithFormat:@"[StreamTLM:%s] op=%d name=%@ val=%@ r=(%ld,%ld) maxLen=%lu",
+        tag ?: "op", op, nameCopy ?: @"-", valKeep ? NSStringFromClass([valKeep class]) : @"nil",
+        (long)(rawRange.location == NSNotFound ? -1 : (NSInteger)rawRange.location),
+        (long)rawRange.length, (unsigned long)maxLen]);
+    void (^apply)(void) = ^{
+        for (UITextView *tv in views) {
+            NSLayoutManager *lm = tv.layoutManager;
+            NSUInteger tvLen = tv.textStorage ? tv.textStorage.length : 0;
+            if (lm && tvLen > 0 && rawRange.location != NSNotFound && rawRange.location < tvLen && rawRange.length > 0) {
+                NSRange r = rawRange;
+                if (r.location + r.length > tvLen) {
+                    r.length = tvLen - r.location;
+                }
+                @try {
+                    if (op == 1 && nameCopy) {
+                        if (valKeep) {
+                            [lm addTemporaryAttribute:nameCopy value:valKeep forCharacterRange:r];
+                        } else {
+                            [lm removeTemporaryAttribute:nameCopy forCharacterRange:r];
+                        }
+                    } else if (op == 2 && nameCopy) {
+                        [lm removeTemporaryAttribute:nameCopy forCharacterRange:r];
+                    } else if (op == 3) {
+                        [lm setTemporaryAttributes:(attrsCopy ?: @{}) forCharacterRange:r];
+                    }
+                    [lm invalidateDisplayForCharacterRange:r];
+                } @catch (NSException *ex) { (void)ex; }
+            }
+            encore15_display_textview_tree(tv, 0);
+            encore15_notify_tv_height_change(tv, NO);
+        }
+    };
+    if ([NSThread isMainThread]) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
 static void encore15_nudge_tlm_views(id tlm, const char *tag) {
     NSArray<UITextView *> *views = encore15_copy_tvs_for_owner(tlm, kEncore15TLMTextViewsKey);
     if (views.count == 0) return;
     encore15_stream_diag_log([NSString stringWithFormat:@"[StreamTLM:%s] views=%lu", tag ?: "nudge", (unsigned long)views.count]);
     void (^nudge)(void) = ^{
         for (UITextView *tv in views) {
-            [tv setNeedsDisplay];
+            encore15_display_textview_tree(tv, 0);
             encore15_notify_tv_height_change(tv, NO);
         }
     };
@@ -586,6 +671,12 @@ static void encore15_tv_setAttributedText(UITextView *self, SEL _cmd, NSAttribut
     if (inSetAttr || ![NSThread isMainThread]) return;
     inSetAttr = YES;
     @try {
+        if (objc_getAssociatedObject(self, kEncore15TLMKey) && self.layoutManager && self.textStorage.length > 0) {
+            @try {
+                [self.layoutManager removeTemporaryAttribute:NSForegroundColorAttributeName
+                                           forCharacterRange:NSMakeRange(0, self.textStorage.length)];
+            } @catch (NSException *ex) { (void)ex; }
+        }
         encore15_notify_tv_height_change(self, NO);
     } @finally {
         inSetAttr = NO;
@@ -619,21 +710,21 @@ static void encore15_tlm_addRenderAttr(id self, SEL _cmd, id name, id value, id 
     if (gEncore15OrigTLMAddRenderAttr) {
         gEncore15OrigTLMAddRenderAttr(self, _cmd, name, value, range);
     }
-    encore15_nudge_tlm_views(self, "addRender");
+    encore15_apply_tlm_render_op(self, 1, name, value, nil, range, "addRender");
 }
 
 static void encore15_tlm_removeRenderAttr(id self, SEL _cmd, id name, id range) {
     if (gEncore15OrigTLMRemoveRenderAttr) {
         gEncore15OrigTLMRemoveRenderAttr(self, _cmd, name, range);
     }
-    encore15_nudge_tlm_views(self, "rmRender");
+    encore15_apply_tlm_render_op(self, 2, name, nil, nil, range, "rmRender");
 }
 
 static void encore15_tlm_setRenderAttrs(id self, SEL _cmd, id attrs, id range) {
     if (gEncore15OrigTLMSetRenderAttrs) {
         gEncore15OrigTLMSetRenderAttrs(self, _cmd, attrs, range);
     }
-    encore15_nudge_tlm_views(self, "setRender");
+    encore15_apply_tlm_render_op(self, 3, nil, nil, attrs, range, "setRender");
 }
 
 static void encore15_tlm_invalidateLayoutForRange(id self, SEL _cmd, id range) {
