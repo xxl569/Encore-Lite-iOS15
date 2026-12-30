@@ -1,6 +1,34 @@
 // iOS 16 SwiftUI Layout 协议与容器全家桶（Layout / _LayoutRoot / AnyLayout / HStackLayout / VStackLayout / GridLayout / LayoutSubviews / LayoutValueKey）
 // 编译参数：-module-name EncoreLayout15 -Xfrontend -module-abi-name SwiftUI
+import Foundation
 import SwiftUI
+
+private let _encoreLayoutLogEnabled: Bool = {
+    let fm = FileManager.default
+    return fm.fileExists(atPath: NSTemporaryDirectory() + "encore-log-layout")
+        || fm.fileExists(atPath: "/private/var/tmp/encore-log-layout")
+}()
+private var _encoreLayoutLogCount: Int = 0
+private func _encoreInt(_ v: CGFloat) -> Int {
+    guard v.isFinite, abs(v) <= _encoreMaxDim else { return -999 }
+    return Int(v.rounded())
+}
+
+private func _encoreLogLayout(_ msg: @autoclosure () -> String) {
+    guard _encoreLayoutLogEnabled, _encoreLayoutLogCount < 300 else { return }
+    _encoreLayoutLogCount += 1
+    let line = msg() + "\n"
+    let path = NSTemporaryDirectory() + "encore_layout.log"
+    if let data = line.data(using: .utf8) {
+        if let fh = FileHandle(forWritingAtPath: path) {
+            fh.seekToEndOfFile()
+            fh.write(data)
+            fh.closeFile()
+        } else {
+            FileManager.default.createFile(atPath: path, contents: data)
+        }
+    }
+}
 
 public protocol LayoutValueKey {
     associatedtype Value
@@ -492,11 +520,35 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
 
         let flexibleW: Bool
         if let epw = effectiveProposedW, let vw = validW {
-            flexibleW = vw >= epw - 1.0
+            let fitIdeal = layout.sizeThatFits(proposal: .unspecified, subviews: subviews, cache: &cache)
+            let idealW = _encorePositiveDim(fitIdeal.width)
+            if let iw = idealW, iw < epw - 1.0 && vw <= iw + 1.0 {
+                flexibleW = false
+            } else {
+                flexibleW = vw >= epw - 1.0
+            }
         } else {
             flexibleW = effectiveProposedW == nil
         }
         let containerSize: CGSize? = (validW != nil || validH != nil) ? CGSize(width: boundsW, height: boundsH) : nil
+        if _encoreLayoutLogEnabled {
+            let typeName = String(describing: L.self)
+            if typeName.contains("LiveInput") || typeName.contains("FlexTitle") || typeName.contains("Toolbar") || typeName.contains("ModePicker") {
+                let szStr = (0..<count).map { i -> String in
+                    let s = childSizes[i] ?? .zero
+                    return "\(i):(\(_encoreInt(s.width))x\(_encoreInt(s.height)))"
+                }.joined(separator: ",")
+                let plStr = (0..<count).map { i -> String in
+                    if let p = box.placements[i] {
+                        let wStr = p.frameWidth.map { "\(_encoreInt($0))" } ?? "nil"
+                        let hStr = p.frameHeight.map { "\(_encoreInt($0))" } ?? "nil"
+                        return "\(i):@(\(_encoreInt(p.origin.x)),\(_encoreInt(p.origin.y)))[\(wStr)x\(hStr)\(p.isHidden ? ",H" : "")]"
+                    }
+                    return "\(i):NONE"
+                }.joined(separator: " ")
+                _encoreLogLayout("[\(typeName)] propW=\(effectiveProposedW.map { _encoreInt($0) } ?? -1) flex=\(flexibleW ? 1 : 0) fit=(\(_encoreInt(fit.width))x\(_encoreInt(fit.height))) bnd=(\(_encoreInt(boundsW))x\(_encoreInt(boundsH))) kids=[\(szStr)] place=[\(plStr)]")
+            }
+        }
         return _LayoutResult(containerSize: containerSize, bounds: bounds, placements: box.placements, isFlexibleWidth: flexibleW)
     }
 
@@ -506,9 +558,12 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
         let indexed = Array(childList.enumerated())
         let cacheBox = dimsBox
         ZStack(alignment: .topLeading) {
-            // 零高度父容器宽度探针：获取真实可用宽度且绝不撑高垂直尺寸
+            // 零高度父容器宽度探针：紧凑型锁宽后不再撑大 HStack
             Color.clear
-                .frame(height: 0)
+                .frame(
+                    width: (!result.isFlexibleWidth && result.containerSize != nil && result.containerSize!.width > 0) ? result.containerSize!.width : nil,
+                    height: 0
+                )
                 .background(
                     GeometryReader { g in
                         Color.clear.preference(key: _EncoreProposedWidthKey.self, value: g.size.width)
@@ -547,15 +602,15 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
                         }
                     )
                     .frame(
-                        width: placed?.frameWidth,
-                        height: placed?.frameHeight,
+                        width: isHidden ? 1 : placed?.frameWidth,
+                        height: isHidden ? 1 : placed?.frameHeight,
                         alignment: placed?.alignment ?? .topLeading
                     )
                     .opacity(isHidden ? 0 : 1)
                     .allowsHitTesting(!isHidden)
                     .offset(
-                        x: _encoreValidCoord(origin.x) ? origin.x : 0,
-                        y: _encoreValidCoord(origin.y) ? origin.y : 0
+                        x: isHidden ? 0 : (_encoreValidCoord(origin.x) ? origin.x : 0),
+                        y: isHidden ? 0 : (_encoreValidCoord(origin.y) ? origin.y : 0)
                     )
             }
         }
@@ -579,7 +634,7 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
             var changed = false
             for (idx, sz) in measured {
                 guard _encoreValidDim(sz.width) != nil, _encoreValidDim(sz.height) != nil else { continue }
-                if (sz.width <= 0.5 && sz.height <= 0.5), let old = next[idx], (old.width > 0.5 || old.height > 0.5) {
+                if (sz.width <= 1.5 && sz.height <= 1.5), let old = next[idx], (old.width > 1.5 || old.height > 1.5) {
                     continue
                 }
                 if let old = next[idx] {
