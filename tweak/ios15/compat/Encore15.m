@@ -138,6 +138,102 @@ static os_unfair_lock gEncore15TextLock = OS_UNFAIR_LOCK_INIT;
 typedef id __attribute__((ns_returns_retained)) (*encore15_tv_init_fn)(id __attribute__((ns_consumed)), SEL, CGRect, NSTextContainer *);
 static encore15_tv_init_fn gEncore15OrigTVInit = NULL;
 static void (*gEncore15OrigTCSSetAttr)(id, SEL, NSAttributedString *) = NULL;
+static void (*gEncore15OrigSheetSetDetents)(id, SEL, NSArray *) = NULL;
+static void (*gEncore15OrigSheetSetSelectedDetent)(id, SEL, NSString *) = NULL;
+static void (*gEncore15OrigSheetSetLargestUndimmed)(id, SEL, NSString *) = NULL;
+
+static id encore15_sheet_medium_detent(void) {
+    Class cls = objc_getClass("UISheetPresentationControllerDetent");
+    SEL sel = sel_registerName("mediumDetent");
+    if (cls && [cls respondsToSelector:sel]) {
+        return ((id (*)(id, SEL))objc_msgSend)((id)cls, sel);
+    }
+    return nil;
+}
+
+static id encore15_sheet_large_detent(void) {
+    Class cls = objc_getClass("UISheetPresentationControllerDetent");
+    SEL sel = sel_registerName("largeDetent");
+    if (cls && [cls respondsToSelector:sel]) {
+        return ((id (*)(id, SEL))objc_msgSend)((id)cls, sel);
+    }
+    return nil;
+}
+
+static NSString *encore15_sheet_detent_id(id detent) {
+    if (!detent) return nil;
+    SEL privSel = sel_registerName("_identifier");
+    if ([detent respondsToSelector:privSel]) {
+        id v = ((id (*)(id, SEL))objc_msgSend)(detent, privSel);
+        if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
+    }
+    id lrg = encore15_sheet_large_detent();
+    if (lrg && [detent isEqual:lrg]) return @"com.apple.UIKit.large";
+    return @"com.apple.UIKit.medium";
+}
+
+static NSString *encore15_sanitize_sheet_detent_id(id sheet, NSString *ident) {
+    if (!ident) return nil;
+    id med = encore15_sheet_medium_detent();
+    id lrg = encore15_sheet_large_detent();
+    NSString *medId = encore15_sheet_detent_id(med) ?: @"com.apple.UIKit.medium";
+    NSString *lrgId = encore15_sheet_detent_id(lrg) ?: @"com.apple.UIKit.large";
+    if ([ident isEqualToString:medId] || [ident isEqualToString:lrgId]) {
+        return ident;
+    }
+    NSString *lower = ident.lowercaseString;
+    BOOL wantsLarge = [lower containsString:@"large"] || [lower containsString:@"full"] || [lower containsString:@"expand"];
+    NSArray *cur = nil;
+    SEL detSel = sel_registerName("detents");
+    if (sheet && [sheet respondsToSelector:detSel]) {
+        cur = ((id (*)(id, SEL))objc_msgSend)(sheet, detSel);
+    }
+    BOOL hasMed = med && cur && [cur containsObject:med];
+    BOOL hasLrg = lrg && cur && [cur containsObject:lrg];
+    if (wantsLarge && (hasLrg || !hasMed)) return lrgId;
+    if (hasMed || !hasLrg) return medId;
+    return lrgId;
+}
+
+static void encore15_sheet_setDetents(id self, SEL _cmd, NSArray *detents) {
+    if (!gEncore15OrigSheetSetDetents) return;
+    id med = encore15_sheet_medium_detent();
+    id lrg = encore15_sheet_large_detent();
+    BOOL hasMed = NO;
+    BOOL hasLrg = NO;
+    NSUInteger count = [detents isKindOfClass:[NSArray class]] ? detents.count : 0;
+    for (id d in (count > 0 ? detents : nil)) {
+        if (lrg && [d isEqual:lrg]) {
+            hasLrg = YES;
+        } else {
+            hasMed = YES;
+        }
+    }
+    if (count >= 2 && hasMed && !hasLrg && lrg) {
+        hasLrg = YES;
+    }
+    if (!hasMed && !hasLrg) {
+        hasMed = YES;
+    }
+    NSMutableArray *clean = [NSMutableArray arrayWithCapacity:2];
+    if (hasMed && med) [clean addObject:med];
+    if (hasLrg && lrg) [clean addObject:lrg];
+    if (clean.count == 0 && count > 0) {
+        gEncore15OrigSheetSetDetents(self, _cmd, detents);
+        return;
+    }
+    gEncore15OrigSheetSetDetents(self, _cmd, clean);
+}
+
+static void encore15_sheet_setSelectedDetentIdentifier(id self, SEL _cmd, NSString *ident) {
+    if (!gEncore15OrigSheetSetSelectedDetent) return;
+    gEncore15OrigSheetSetSelectedDetent(self, _cmd, encore15_sanitize_sheet_detent_id(self, ident));
+}
+
+static void encore15_sheet_setLargestUndimmedDetentIdentifier(id self, SEL _cmd, NSString *ident) {
+    if (!gEncore15OrigSheetSetLargestUndimmed) return;
+    gEncore15OrigSheetSetLargestUndimmed(self, _cmd, encore15_sanitize_sheet_detent_id(self, ident));
+}
 
 static void encore15_register_tv_for_tcs(id tcs, UITextView *tv) {
     if (!tcs || !tv) return;
@@ -375,23 +471,45 @@ static void encore15_install_all(void) {
         "v@:"
     );
 
-    // iOS 16+: +[UISheetPresentationControllerDetent customDetentWithIdentifier:resolver:]
-    // iOS 15 仅支持 medium/large，遇到自定义高度 sheet 时安全退化为 mediumDetent。
+    // iOS 16+: +[UISheetPresentationControllerDetent customDetentWithIdentifier:resolver:] / identifier / resolvedValueInContext:
+    // iOS 15 仅支持 medium/large 且要求 detents 非空、无重复、按小到大排列。
     Class detentCls = objc_getClass("UISheetPresentationControllerDetent");
     encore15_add_class(
         detentCls,
         sel_registerName("customDetentWithIdentifier:resolver:"),
         ^id(id self, NSString *identifier, id resolver) {
-            SEL med = sel_registerName("mediumDetent");
-            if ([self respondsToSelector:med]) {
-                return ((id (*)(id, SEL))objc_msgSend)(self, med);
+            (void)self;
+            (void)resolver;
+            NSString *lower = [identifier isKindOfClass:[NSString class]] ? identifier.lowercaseString : @"";
+            if ([lower containsString:@"large"] || [lower containsString:@"full"] || [lower containsString:@"expand"]) {
+                id lrg = encore15_sheet_large_detent();
+                if (lrg) return lrg;
             }
-            return nil;
+            return encore15_sheet_medium_detent();
         },
         "@@:@@"
     );
+    encore15_add_instance(
+        detentCls,
+        sel_registerName("identifier"),
+        ^id(id self) {
+            return encore15_sheet_detent_id(self);
+        },
+        "@@:"
+    );
+    encore15_add_instance(
+        detentCls,
+        sel_registerName("resolvedValueInContext:"),
+        ^CGFloat(id self, id context) {
+            (void)context;
+            id lrg = encore15_sheet_large_detent();
+            CGFloat h = UIScreen.mainScreen.bounds.size.height;
+            return (lrg && [self isEqual:lrg]) ? (h * 0.85) : (h * 0.5);
+        },
+        "d@:@"
+    );
 
-    // iOS 16+: -[UISheetPresentationController invalidateDetents]
+    // iOS 16+: -[UISheetPresentationController invalidateDetents] + iOS 15 setDetents: 去重防断言崩溃
     Class sheetCls = objc_getClass("UISheetPresentationController");
     encore15_add_instance(
         sheetCls,
@@ -401,6 +519,23 @@ static void encore15_install_all(void) {
         },
         "v@:"
     );
+    if (sheetCls) {
+        Method mDet = class_getInstanceMethod(sheetCls, sel_registerName("setDetents:"));
+        if (mDet) {
+            gEncore15OrigSheetSetDetents = (void (*)(id, SEL, NSArray *))method_getImplementation(mDet);
+            method_setImplementation(mDet, (IMP)encore15_sheet_setDetents);
+        }
+        Method mSel = class_getInstanceMethod(sheetCls, sel_registerName("setSelectedDetentIdentifier:"));
+        if (mSel) {
+            gEncore15OrigSheetSetSelectedDetent = (void (*)(id, SEL, NSString *))method_getImplementation(mSel);
+            method_setImplementation(mSel, (IMP)encore15_sheet_setSelectedDetentIdentifier);
+        }
+        Method mUndim = class_getInstanceMethod(sheetCls, sel_registerName("setLargestUndimmedDetentIdentifier:"));
+        if (mUndim) {
+            gEncore15OrigSheetSetLargestUndimmed = (void (*)(id, SEL, NSString *))method_getImplementation(mUndim);
+            method_setImplementation(mUndim, (IMP)encore15_sheet_setLargestUndimmedDetentIdentifier);
+        }
+    }
 
     // iOS 16+: -[UIWindowScene requestGeometryUpdateWithPreferences:errorHandler:] & effectiveGeometry
     Class sceneCls = objc_getClass("UIWindowScene");

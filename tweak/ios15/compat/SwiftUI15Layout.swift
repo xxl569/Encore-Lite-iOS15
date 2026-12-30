@@ -649,11 +649,14 @@ private struct _EncoreCustomLayoutHost<L: EncoreLayout15::Layout>: View {
                 let origin = placed?.origin ?? fallbackOrigin
                 let isHidden = placed?.isHidden ?? false
                 child
-                    .alignmentGuide(.leading) { d in
-                        cacheBox.byIndex[idx] = d
-                        cacheBox.lastAny = d
-                        return d[.leading]
-                    }
+                    .background(
+                        Color.clear
+                            .alignmentGuide(.leading) { d in
+                                cacheBox.byIndex[idx] = d
+                                cacheBox.lastAny = d
+                                return d[.leading]
+                            }
+                    )
                     .background(
                         GeometryReader { g in
                             _encoreProbeChild(cacheBox, idx, g.frame(in: .global))
