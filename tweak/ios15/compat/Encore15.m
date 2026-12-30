@@ -1819,13 +1819,13 @@ static void encore15_selfcheck_walk(UIView *v, NSInteger depth, NSMutableString 
             }
         }
         if (out.length < 32000) {
-            [out appendFormat:@"%*s%s frame=(%.1f,%.1f %.1fx%.1f) ic=(%.1f,%.1f) clip=%d%s%s%s\n",
-             (int)(depth * 2), "", cls.UTF8String,
+            [out appendFormat:@"%*s%@ frame=(%.1f,%.1f %.1fx%.1f) ic=(%.1f,%.1f) clip=%d%@%@%@\n",
+             (int)(depth * 2), "", cls,
              f.origin.x, f.origin.y, f.size.width, f.size.height,
              ic.width, ic.height, (int)v.clipsToBounds,
-             snippet.length ? " txt=\"" : "", snippet.UTF8String, snippet.length ? "\"" : ""];
+             snippet.length ? @" txt=\"" : @"", snippet, snippet.length ? @"\"" : @""];
             if (flags.length > 0) {
-                [out appendFormat:@"%*s  !%s\n", (int)(depth * 2), "", flags.UTF8String];
+                [out appendFormat:@"%*s  !%@\n", (int)(depth * 2), "", flags];
             }
         }
     }

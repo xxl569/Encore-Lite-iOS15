@@ -133,6 +133,7 @@ MODULES = [
     ('EncoreUIKit15', ['../tweak/ios15/compat/UIKit15.swift'], 'UIKit', []),
     ('EncoreAccessibilityNotif15', ['missing/uikit/AccessibilityNotifications.swift'], 'Accessibility', []),
     ('EncoreAccessibilityAttr15', ['missing/uikit/AccessibilityAttributes.swift'], 'Accessibility', []),
+    ('EncoreSection15', ['subviews/Section.swift'], None, []),
     ('EncoreStringProcessing15', ['../tweak/ios15/compat/StringProcessing15.swift'], '_StringProcessing', []),
     ('EncoreStreamCompat', ['baseline/streamcompat/stream.swift'], None, []),
     ('Dispatch@attrs', ['baseline/dshim/attrs.swift'], 'Dispatch', ['-I', str(SHIMS / 'baseline/dshim')]),
@@ -192,7 +193,7 @@ def folder(name, *without):
 
 SALVAGED = [
     ('EncoreSwiftUIMissing', folder('missing/swiftui', 'Controls', 'IntentControls', 'Styles', 'MapKitContent', 'StoreKitSubscriptions'), 'SwiftUI', []),
-    ('EncoreViews', folder('subviews', 'Concurrency', 'MobileModifiers', 'RepresentableTracking', 'ScrollTargets', 'MobileWindow', 'Window'), 'SwiftUI', ['-DENCORE_MOBILE']),
+    ('EncoreViews', folder('subviews', 'Concurrency', 'MobileModifiers', 'RepresentableTracking', 'ScrollTargets', 'MobileWindow', 'Window', 'Section'), 'SwiftUI', ['-DENCORE_MOBILE']),
     ('CoreLocationSeam', ['location/LocationSessions.swift', 'location/Monitor.swift'], 'CoreLocation', ['-import-objc-header', str(SHIMS / 'location/LocationSessions.h')]),
     ('EncoreChartsMissing', ['missing/frameworks/Charts.swift', 'missing/frameworks/ChartsScroll.swift'], 'Charts', []),
     ('EncoreStoreUI', folder('missing/storeui', 'StoreKitMore') + ['missing/swiftui/StoreKitSubscriptions.swift'], '_StoreKit_SwiftUI', []),
@@ -1204,6 +1205,19 @@ def main():
                     dst = '_$s13Accessibility0A12NotificationO13ScreenChangedVAA01_A13NotificationsAAWP'
                     provided.setdefault(dst, name)
                     alias[s] = dst
+            if name == 'EncoreSection15':
+                if s.endswith('7SectionVMa'):
+                    dst = '_$s7EncoreX7SectionVMa'
+                    provided.setdefault(dst, name)
+                    alias[s] = dst
+                elif s.endswith('7SectionVMn'):
+                    dst = '_$s7EncoreX7SectionVMn'
+                    provided.setdefault(dst, name)
+                    alias[s] = dst
+                elif '7SectionV' in s and s.endswith('Mc') and '4View' in s:
+                    dst = '_$s7EncoreX7SectionVyxq_q0_GAA4ViewA2aERzAaER_AaER0_rlMc'
+                    provided.setdefault(dst, name)
+                    alias[s] = dst
 
     for name, path in objects.items():
         for s in defined_names(path):
@@ -1291,7 +1305,7 @@ def main():
             or provided[s] in (
                 'EncoreArraySpec15', 'EncoreClock15', 'EncoreOS15', 'EncoreFoundation15',
                 'EncoreLocale15', 'EncoreSwiftUI15', 'EncoreCoord15', 'EncoreLayout15', 'EncorePlaceholder15', 'EncoreUIKit15',
-                'EncoreStringProcessing15', 'EncoreActivityKit15', 'EncoreTraits15',
+                'EncoreSection15', 'EncoreStringProcessing15', 'EncoreActivityKit15', 'EncoreTraits15',
                 'EncoreStreamCompat', 'Dispatch@attrs', 'EncoreDispatchInit', 'EncoreDispatchShim',
                 'EncoreUnitCurve', 'EncoreLazyState', 'EncoreTransitions', 'EncoreBindable', 'EncoreSwiftUIExt',
                 'missing/runtime/SmallEntries.s', '../tweak/ios15/compat/ArrayCopy15.s',
