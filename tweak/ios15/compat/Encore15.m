@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 // iOS 16+ HealthKit 新增跑步与潜水指标标识符常量（避免高版本 App 强链接崩溃）
@@ -141,6 +142,7 @@ static const void *kEncore15TLMTextViewsKey = &kEncore15TLMTextViewsKey;
 static const void *kEncore15TVBaseColorKey = &kEncore15TVBaseColorKey;
 static const void *kEncore15CVPendingIPsKey = &kEncore15CVPendingIPsKey;
 static const void *kEncore15CVScheduledKey = &kEncore15CVScheduledKey;
+static const void *kEncore15CellLastFitKey = &kEncore15CellLastFitKey;
 static os_unfair_lock gEncore15TextLock = OS_UNFAIR_LOCK_INIT;
 typedef id __attribute__((ns_returns_retained)) (*encore15_tv_init_fn)(id __attribute__((ns_consumed)), SEL, CGRect, NSTextContainer *);
 static encore15_tv_init_fn gEncore15OrigTVInit = NULL;
@@ -154,6 +156,7 @@ static void (*gEncore15OrigTLMSetRenderAttrs)(id, SEL, id, id) = NULL;
 static void (*gEncore15OrigTLMInvalidateRange)(id, SEL, id) = NULL;
 static void (*gEncore15OrigCVReconfigure)(id, SEL, NSArray<NSIndexPath *> *) = NULL;
 static void (*gEncore15OrigCellInvalidateIntrinsic)(id, SEL) = NULL;
+static void (*gEncore15OrigCellLayoutSubviews)(id, SEL) = NULL;
 static BOOL gEncore15InSelfSizingFlush = NO;
 static void (*gEncore15OrigSheetSetDetents)(id, SEL, NSArray *) = NULL;
 static void (*gEncore15OrigSheetSetSelectedDetent)(id, SEL, NSString *) = NULL;
@@ -302,8 +305,41 @@ static void encore15_stream_diag_log(NSString *line) {
     encore15_stream_diag_log_bucket(0, line);
 }
 
+static UIView *encore15_find_hosting_view(UIView *view, int depth) {
+    if (!view || depth > 5) return nil;
+    const char *cname = object_getClassName(view);
+    if (cname && strstr(cname, "HostingView")) return view;
+    for (UIView *sub in view.subviews) {
+        UIView *found = encore15_find_hosting_view(sub, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static CGFloat encore15_hosting_fit_height(UIView *hv, CGFloat width) {
+    if (!hv || width <= 10.0) return 0;
+    CGSize fit = CGSizeZero;
+    UIResponder *next = hv.nextResponder;
+    SEL sizeInSel = sel_registerName("sizeThatFitsInSize:");
+    if (next && [next isKindOfClass:[UIViewController class]] && [next respondsToSelector:sizeInSel]) {
+        fit = ((CGSize (*)(id, SEL, CGSize))objc_msgSend)(next, sizeInSel, CGSizeMake(width, 10000.0));
+    } else {
+        fit = [hv sizeThatFits:CGSizeMake(width, 10000.0)];
+    }
+    if (!isfinite(fit.height) || fit.height <= 0 || fit.height >= 9999.0) return 0;
+    return ceil(fit.height);
+}
+
 static void encore15_mark_textviews_in_subtree(UIView *view, UIView *stopAt, int depth) {
     if (!view || depth > 10) return;
+    const char *cname = object_getClassName(view);
+    if (cname && strstr(cname, "HostingView")) {
+        for (UIView *cur = view; cur && cur != stopAt; cur = cur.superview) {
+            [cur invalidateIntrinsicContentSize];
+            [cur setNeedsLayout];
+        }
+        return;
+    }
     if ([view isKindOfClass:[UITextView class]]) {
         UITextView *tv = (UITextView *)view;
         if (!tv.scrollEnabled) {
@@ -375,13 +411,28 @@ static void encore15_schedule_cv_self_sizing(UICollectionView *cv, NSArray<NSInd
                         UICollectionViewLayoutAttributes *origCopy = [origAttr copy];
                         UICollectionViewLayoutAttributes *prefAttr = [cell preferredLayoutAttributesFittingAttributes:origCopy];
                         if (prefAttr) {
+                            // 兜底 iOS 15 _UIHostingView 忽略建议宽度导致 preferredLayoutAttributesFittingAttributes 高度严重偏小（如 72pt 却实际 255pt 溢出重叠）
+                            UIView *hv = encore15_find_hosting_view(cell.contentView, 0);
+                            CGFloat hvFitH = 0;
+                            if (hv && origAttr.size.width > 10.0) {
+                                CGFloat measureW = (hv.bounds.size.width > 10.0) ? hv.bounds.size.width : origAttr.size.width;
+                                hvFitH = encore15_hosting_fit_height(hv, measureW);
+                                if (hvFitH > prefAttr.size.height + 4.0) {
+                                    CGFloat extraV = 0;
+                                    if (cell.bounds.size.height > hv.bounds.size.height && hv.bounds.size.height > 1.0) {
+                                        CGFloat pad = cell.bounds.size.height - hv.bounds.size.height;
+                                        if (pad > 0 && pad < 80.0) extraV = pad;
+                                    }
+                                    prefAttr.size = CGSizeMake(prefAttr.size.width, ceil(hvFitH + extraV));
+                                }
+                            }
                             BOOL should = [layout shouldInvalidateLayoutForPreferredLayoutAttributes:prefAttr
                                                                               withOriginalAttributes:origAttr];
-                            encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[StreamCell] ip=%ld-%ld orig=(%.1f,%.1f) pref=(%.1f,%.1f) should=%d",
+                            encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[StreamCell] ip=%ld-%ld orig=(%.1f,%.1f) pref=(%.1f,%.1f) hvFit=%.1f should=%d",
                                 (long)ip.section, (long)ip.item,
                                 origAttr.size.width, origAttr.size.height,
                                 prefAttr.size.width, prefAttr.size.height,
-                                should ? 1 : 0]);
+                                hvFitH, should ? 1 : 0]);
                             if (should) {
                                 UICollectionViewLayoutInvalidationContext *ctx =
                                     [layout invalidationContextForPreferredLayoutAttributes:prefAttr
@@ -869,6 +920,37 @@ static void encore15_cell_invalidateIntrinsicContentSize(UICollectionViewCell *s
     }
 }
 
+static void encore15_cell_layoutSubviews(UICollectionViewCell *self, SEL _cmd) {
+    if (gEncore15OrigCellLayoutSubviews) {
+        gEncore15OrigCellLayoutSubviews(self, _cmd);
+    }
+    if (gEncore15InSelfSizingFlush || ![NSThread isMainThread] || !self.window) return;
+    UIView *hv = encore15_find_hosting_view(self.contentView, 0);
+    if (!hv || hv.bounds.size.width <= 10.0) return;
+    CGFloat fitH = encore15_hosting_fit_height(hv, hv.bounds.size.width);
+    if (fitH <= 0 || fabs(fitH - hv.bounds.size.height) <= 4.0) return;
+    // 防循环：记录上次尝试的 (boundsH, fitH) 组合，同一状态最多触发一次自增高
+    CGSize curPair = CGSizeMake(round(hv.bounds.size.height), round(fitH));
+    NSValue *prevVal = objc_getAssociatedObject(self, kEncore15CellLastFitKey);
+    if (prevVal && CGSizeEqualToSize(prevVal.CGSizeValue, curPair)) return;
+    objc_setAssociatedObject(self, kEncore15CellLastFitKey, [NSValue valueWithCGSize:curPair], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UICollectionView *cv = nil;
+    UIView *cur = self.superview;
+    for (int depth = 0; cur && depth < 5; depth++, cur = cur.superview) {
+        if ([cur isKindOfClass:[UICollectionView class]]) {
+            cv = (UICollectionView *)cur;
+            break;
+        }
+    }
+    if (!cv) return;
+    NSIndexPath *ip = [cv indexPathForCell:self];
+    if (ip) {
+        encore15_stream_diag_log_bucket(1, [NSString stringWithFormat:@"[StreamHV] ip=%ld-%ld hvH=%.1f fitH=%.1f cellH=%.1f",
+            (long)ip.section, (long)ip.item, hv.bounds.size.height, fitH, self.bounds.size.height]);
+        encore15_schedule_cv_self_sizing(cv, @[ip]);
+    }
+}
+
 static id __attribute__((ns_returns_retained)) encore15_tv_initUsingTextLayoutManager(
     id __attribute__((ns_consumed)) self,
     SEL _cmd,
@@ -982,6 +1064,17 @@ static void encore15_install_textkit2_bridge(void) {
                 gEncore15OrigCellInvalidateIntrinsic = (void (*)(id, SEL))orig;
                 if (!class_addMethod(cellCls, invIntrinsicSel, (IMP)encore15_cell_invalidateIntrinsicContentSize, method_getTypeEncoding(cellInvM))) {
                     method_setImplementation(cellInvM, (IMP)encore15_cell_invalidateIntrinsicContentSize);
+                }
+            }
+        }
+        SEL cellLayoutSel = @selector(layoutSubviews);
+        Method cellLayoutM = class_getInstanceMethod(cellCls, cellLayoutSel);
+        if (cellLayoutM) {
+            IMP orig = method_getImplementation(cellLayoutM);
+            if (orig && orig != (IMP)encore15_cell_layoutSubviews) {
+                gEncore15OrigCellLayoutSubviews = (void (*)(id, SEL))orig;
+                if (!class_addMethod(cellCls, cellLayoutSel, (IMP)encore15_cell_layoutSubviews, method_getTypeEncoding(cellLayoutM))) {
+                    method_setImplementation(cellLayoutM, (IMP)encore15_cell_layoutSubviews);
                 }
             }
         }

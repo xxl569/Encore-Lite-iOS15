@@ -149,6 +149,8 @@ private protocol _EncoreHostingConfigProvider {
 private final class _EncoreHostingContentView: UIView, UIContentView {
     private var host: UIHostingController<AnyView>?
     private var _config: any UIContentConfiguration
+    private var _lastMeasuredWidth: CGFloat = 0
+    private var _lastFittedHeight: CGFloat = 0
 
     var configuration: any UIContentConfiguration {
         get { _config }
@@ -169,13 +171,80 @@ private final class _EncoreHostingContentView: UIView, UIContentView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    private func measureHost(forWidth rawWidth: CGFloat) -> CGSize {
+        let w: CGFloat
+        if rawWidth.isFinite && rawWidth > 1 && rawWidth < 10_000 {
+            w = rawWidth
+        } else if bounds.width > 1 && bounds.width < 10_000 {
+            w = bounds.width
+        } else {
+            w = UIScreen.main.bounds.width
+        }
+        guard let h = host else { return CGSize(width: w, height: 0) }
+        let fit = h.sizeThatFits(in: CGSize(width: w, height: 10_000))
+        let outW = (fit.width.isFinite && fit.width > 0) ? min(fit.width, w) : w
+        let outH = (fit.height.isFinite && fit.height > 0) ? min(fit.height, 10_000) : 0
+        return CGSize(width: outW, height: outH)
+    }
+
+    private func notifyCellIfNeeded() {
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
+        var cur: UIView? = superview
+        var depth = 0
+        while let v = cur, depth < 6 {
+            if let cell = v as? UICollectionViewCell {
+                cell.invalidateIntrinsicContentSize()
+                break
+            }
+            cur = v.superview
+            depth += 1
+        }
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let fit = measureHost(forWidth: bounds.width)
+        return CGSize(width: UIView.noIntrinsicMetric, height: fit.height)
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let fit = measureHost(forWidth: size.width)
+        let w = (size.width.isFinite && size.width > 1 && size.width < 10_000) ? size.width : fit.width
+        return CGSize(width: w, height: fit.height)
+    }
+
+    override func systemLayoutSizeFitting(
+        _ targetSize: CGSize,
+        withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
+        verticalFittingPriority: UILayoutPriority
+    ) -> CGSize {
+        let w = (targetSize.width.isFinite && targetSize.width > 1 && targetSize.width < 10_000)
+            ? targetSize.width
+            : (bounds.width > 1 ? bounds.width : UIScreen.main.bounds.width)
+        let fit = measureHost(forWidth: w)
+        let outW = (horizontalFittingPriority == .required) ? w : fit.width
+        return CGSize(width: outW, height: fit.height)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.width > 1 {
+            let fit = measureHost(forWidth: bounds.width)
+            if abs(bounds.width - _lastMeasuredWidth) > 1.0 ||
+               (abs(fit.height - bounds.height) > 2.0 && abs(fit.height - _lastFittedHeight) > 1.0) {
+                _lastMeasuredWidth = bounds.width
+                _lastFittedHeight = fit.height
+                notifyCellIfNeeded()
+            }
+        }
+    }
+
     private func applyView(_ view: AnyView) {
         if let h = host {
             h.rootView = view
             h.view.invalidateIntrinsicContentSize()
             h.view.setNeedsLayout()
-            self.invalidateIntrinsicContentSize()
-            self.setNeedsLayout()
+            notifyCellIfNeeded()
         } else {
             let h = UIHostingController(rootView: view)
             h.view.backgroundColor = .clear
@@ -188,6 +257,7 @@ private final class _EncoreHostingContentView: UIView, UIContentView {
                 h.view.bottomAnchor.constraint(equalTo: bottomAnchor),
             ])
             self.host = h
+            notifyCellIfNeeded()
         }
     }
 }
