@@ -236,6 +236,7 @@ CSOURCES = [
     'mobile/ExecutorCheck.c', 'mobile/HookNotice.c', 'mobile/JailbreakHiding.m',
     'mobile/SceneIdentifier.m', 'mobile/DataSourceInvalidation.m', 'mobile/WeakReferences.c',
     'mobile/CustomStyle.c', 'mobile/Screen.m', 'mobile/WidgetMargins.c', 'subviews/Traits.c',
+    'mobile/Graph.c', 'mobile/HostingNudge.m',
     '../tweak/ios15/compat/Encore15.m',
     '../tweak/ios15/compat/WeakFix15.c',
     '../tweak/ios17/compat/System26.m',
@@ -422,7 +423,7 @@ def compile_observation_and_swiftdata(run, objects):
     obs_mod = OUT / 'Observation.swiftmodule'
     obs_files = sorted((SHIMS / 'observation').glob('*.swift'))
     name, code, err = run('Observation', [
-        *SWIFT, '-module-name', 'Observation', '-emit-module', '-emit-module-path', obs_mod,
+        *SWIFT, '-DENCORE_MOBILE', '-module-name', 'Observation', '-emit-module', '-emit-module-path', obs_mod,
         '-emit-object', *obs_files, '-o', obs_out,
     ])
     if code:

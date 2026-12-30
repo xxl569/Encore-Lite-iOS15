@@ -28,11 +28,14 @@ size_t swift_task_currentPriority(const void *task) {
     return q ? (size_t)q : (size_t)QOS_CLASS_DEFAULT;
 }
 
-// ObservationRegistrar / LazyState 可选弱桩（iOS 15 精简路径安全空操作）
+// ObservationRegistrar / LazyState 桥接（真 encoreViewReader/encoreRefreshReader 由 mobile/Graph.c 提供）
 __attribute__((weak, visibility("hidden"))) void encore_observation_changed(void) {}
 __attribute__((weak, visibility("hidden"))) void encore_quote_changed(void) {}
 __attribute__((weak, visibility("hidden"))) void encore_row_actions_changed(bool show) { (void)show; }
-__attribute__((weak, visibility("hidden"))) uint64_t encoreViewReader(void) { return 0; }
+extern void encoreNudgeHostingViews(void);
+__attribute__((visibility("hidden"))) void encoreWindowChange(void) {
+    encoreNudgeHostingViews();
+}
 
 // swift-perception 的 iOS 17 可用性检查转发，避免混入 iOS 27 Section 依赖
 typedef struct { uint32_t platform, version; } encore15_build_version;
